@@ -31,6 +31,10 @@ var eInfo EmailInfo
 // callers should not retry it.
 var ErrInvalidEmailType = fmt.Errorf("invalid email type")
 
+// ErrInvalidAddress marks a sender/recipient that can never be parsed. It is a
+// configuration problem (SMTP 账号写错), so retrying the same message is useless.
+var ErrInvalidAddress = fmt.Errorf("invalid email address")
+
 // ErrMissingEmailCode marks a message without a code. The API always generates one,
 // so this is a defensive check kept for callers that construct messages directly.
 var ErrMissingEmailCode = fmt.Errorf("missing email code")
@@ -40,7 +44,7 @@ var ErrMissingEmailCode = fmt.Errorf("missing email code")
 // which the library returns as *textproto.Error. 4xx replies and
 // transport/TLS errors stay retryable.
 func IsPermanent(err error) bool {
-	if errors.Is(err, ErrInvalidEmailType) || errors.Is(err, ErrMissingEmailCode) {
+	if errors.Is(err, ErrInvalidEmailType) || errors.Is(err, ErrInvalidAddress) || errors.Is(err, ErrMissingEmailCode) {
 		return true
 	}
 
@@ -52,10 +56,10 @@ func IsPermanent(err error) bool {
 	return false
 }
 
-const (
-	// dialTimeout 限住 TCP/TLS 握手，sendTimeout 限住整个 SMTP 会话。
-	// 两者缺一都会让投递 worker 卡死：进程内有界队列没有 Kafka 那样的
-	// 外部缓冲，worker 被卡死后队列会填满，发码接口也会跟着失败。
+// dialTimeout 限住 TCP/TLS 握手，sendTimeout 限住整个 SMTP 会话。两者缺一
+// 都会让投递 worker 卡死：进程内有界队列没有 Kafka 那样的外部缓冲，worker
+// 被卡死后队列会填满，发码接口也会跟着失败。变量形式便于测试超时分支。
+var (
 	dialTimeout = 10 * time.Second
 	sendTimeout = 30 * time.Second
 )
@@ -78,6 +82,9 @@ func sendWithTimeout(message *email.Email, address string, auth smtp.Auth, confi
 	recipients, err := recipientAddresses(message)
 	if err != nil {
 		return err
+	}
+	if len(recipients) == 0 {
+		return fmt.Errorf("%w: no recipient", ErrInvalidAddress)
 	}
 	body, err := message.Bytes()
 	if err != nil {
@@ -152,7 +159,7 @@ func senderAddress(message *email.Email) (string, error) {
 
 	parsed, err := mail.ParseAddress(from)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrInvalidAddress, err)
 	}
 
 	return parsed.Address, nil
@@ -165,7 +172,7 @@ func recipientAddresses(message *email.Email) ([]string, error) {
 	for i, address := range addresses {
 		parsed, err := mail.ParseAddress(address)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrInvalidAddress, err)
 		}
 		addresses[i] = parsed.Address
 	}

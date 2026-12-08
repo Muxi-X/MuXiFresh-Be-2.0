@@ -30,10 +30,11 @@ const (
 	sendRetryDelay  = 500 * time.Millisecond
 )
 
-// closeTimeout 是退出时等待在途投递的上限。go-zero 的进程退出预算固定为
-// 5.5s（core/proc：1s 后触发 http Shutdown，再 4.5s 后 SIGKILL 自己），
-// 而本函数在 Shutdown 完成之后才执行，所以实际可用时间不到 5.5s。
-// 留出余量后取 3s；变量形式便于测试超时分支。
+// closeTimeout 是退出时等待在途投递的上限。go-zero 的退出预算是固定的 5.5s：
+// core/proc 收到信号后立刻让 wrapUp 监听器并发执行（http Shutdown 在这一层），
+// 1s 后通知 shutdown 监听器，再睡 4.5s 直接给自己发 SIGTERM。Start() 要等
+// Shutdown 返回，因此本函数拿到的剩余预算一定少于 5.5s。留余量后取 3s；
+// 变量形式便于测试超时分支。
 var closeTimeout = 3 * time.Second
 
 // Message 是一条待投递的验证码邮件。
@@ -102,7 +103,16 @@ func NewWithSender(capacity, workers int, sender Sender) *Mailer {
 		go func() {
 			defer m.wg.Done()
 			for msg := range m.queue {
-				deliver(m.sender, msg)
+				// 单条消息的 panic 只能丢这一条：worker 挂掉会让队列提前
+				// 排空、Close 误报成功，Enqueue 却继续接受消息。
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							logx.Errorf("panic while delivering email to %s: %v", msg.Email, r)
+						}
+					}()
+					m.deliver(msg)
+				}()
 			}
 		}()
 	}
@@ -160,22 +170,26 @@ func (m *Mailer) Close() {
 
 // deliver 投递一条消息。语义与原 Kafka 消费者一致：best effort，
 // 验证码已由 API 同步写入 Redis，投递结果只记日志，不阻塞后续消息。
-func deliver(sender Sender, msg Message) {
+// 失败日志带队列水位：SMTP 半死时队列会慢慢涨满，这是过程里唯一的信号。
+func (m *Mailer) deliver(msg Message) {
 	var lastErr error
 	for attempt := 0; attempt < maxSendAttempts; attempt++ {
 		if attempt > 0 {
 			sleep(time.Duration(attempt) * sendRetryDelay)
 		}
 
-		lastErr = sender(msg.Email, msg.Type, msg.RandCode)
+		lastErr = m.sender(msg.Email, msg.Type, msg.RandCode)
 		if lastErr == nil {
 			return
 		}
 		if email.IsPermanent(lastErr) {
-			logx.Errorf("drop undeliverable email to %s: %v", msg.Email, lastErr)
+			logx.Errorf("drop undeliverable email to %s: %v (%d/%d pending)",
+				msg.Email, lastErr, len(m.queue), cap(m.queue))
+
 			return
 		}
 	}
 
-	logx.Errorf("send email to %s failed after %d attempts: %v", msg.Email, maxSendAttempts, lastErr)
+	logx.Errorf("send email to %s failed after %d attempts: %v (%d/%d pending)",
+		msg.Email, maxSendAttempts, lastErr, len(m.queue), cap(m.queue))
 }

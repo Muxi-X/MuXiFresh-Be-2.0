@@ -12,6 +12,16 @@ import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/email"
 )
 
+// newTestMailer 构造一个不处理队列的 Mailer，用于直接测 deliver。
+func newTestMailer(t *testing.T, sender Sender) *Mailer {
+	t.Helper()
+
+	m := NewWithSender(1, 1, sender)
+	t.Cleanup(m.Close)
+
+	return m
+}
+
 // stubSleep 跳过重试退避，避免用例真实等待。
 func stubSleep(t *testing.T) {
 	t.Helper()
@@ -32,7 +42,7 @@ func TestDeliverRetriesTransientFailureThenSucceeds(t *testing.T) {
 		return nil
 	}
 
-	deliver(sender, Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
 
 	if attempts != maxSendAttempts {
 		t.Fatalf("expected %d attempts, got %d", maxSendAttempts, attempts)
@@ -48,7 +58,7 @@ func TestDeliverStopsAfterExhaustingRetries(t *testing.T) {
 		return errors.New("smtp down")
 	}
 
-	deliver(sender, Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
 
 	if attempts != maxSendAttempts {
 		t.Fatalf("expected %d attempts, got %d", maxSendAttempts, attempts)
@@ -64,7 +74,7 @@ func TestDeliverDoesNotRetryPermanentFailure(t *testing.T) {
 		return email.ErrInvalidEmailType
 	}
 
-	deliver(sender, Message{Email: "a@b.com", Type: "bogus", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "bogus", RandCode: "ABC123"})
 
 	if attempts != 1 {
 		t.Fatalf("permanent failure must not be retried, got %d attempts", attempts)
@@ -80,7 +90,7 @@ func TestDeliverDoesNotRetrySMTP5xx(t *testing.T) {
 		return &textproto.Error{Code: 550, Msg: "mailbox unavailable"}
 	}
 
-	deliver(sender, Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
 
 	if attempts != 1 {
 		t.Fatalf("SMTP 5xx must not be retried, got %d attempts", attempts)
@@ -94,7 +104,7 @@ func TestDeliverPassesCodeThrough(t *testing.T) {
 		return nil
 	}
 
-	deliver(sender, Message{Email: "a@b.com", Type: "set_password", RandCode: "XYZ789"})
+	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "XYZ789"})
 
 	if gotCode != "XYZ789" {
 		t.Fatalf("expected code XYZ789, got %q", gotCode)

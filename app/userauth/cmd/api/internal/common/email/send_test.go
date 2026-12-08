@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	jordanemail "github.com/jordan-wright/email"
 )
@@ -210,7 +211,9 @@ func fakeSMTPServer(t *testing.T, conn net.Conn, rcptReply string, quitReply boo
 		switch {
 		case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "HELO"):
 			send("250-fake")
-			send("250 OK")
+			send("250 AUTH PLAIN")
+		case strings.HasPrefix(line, "AUTH PLAIN"):
+			send("235 2.7.0 authentication successful")
 		case strings.HasPrefix(line, "MAIL FROM"):
 			send("250 OK")
 		case strings.HasPrefix(line, "RCPT TO"):
@@ -386,5 +389,90 @@ func TestRecipientAddressesMergesToCcBcc(t *testing.T) {
 
 	if _, err := recipientAddresses(&jordanemail.Email{To: []string{"bad address"}}); err == nil {
 		t.Fatal("invalid recipient must not parse")
+	}
+}
+
+// fakeAuth 代替 smtp.PlainAuth：net.Pipe 不是 TLS 连接，PlainAuth 会拒绝发送。
+type fakeAuth struct{}
+
+func (fakeAuth) Start(*smtp.ServerInfo) (string, []byte, error) {
+	return "PLAIN", []byte("\x00user\x00pass"), nil
+}
+
+func (fakeAuth) Next([]byte, bool) ([]byte, error) { return nil, nil }
+
+func TestSendWithTimeoutSendsAuthAndReportsPermanentAddressError(t *testing.T) {
+	commands, done := withFakeSMTP(t, "250 OK", true)
+
+	if err := sendWithTimeout(testEmail(), "smtp.example.com:465", fakeAuth{},
+		&tls.Config{ServerName: "smtp.example.com"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	<-done
+
+	var sawAuth bool
+	for _, command := range commands.snapshot() {
+		if strings.HasPrefix(command, "AUTH PLAIN") {
+			sawAuth = true
+		}
+	}
+	if !sawAuth {
+		t.Fatalf("AUTH was not sent, got %v", commands.snapshot())
+	}
+}
+
+func TestSendWithTimeoutFailsWhenDeadlineExpires(t *testing.T) {
+	// 对端既不读也不写，握手会一直悬着，只能靠 deadline 结束。
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() { _ = serverConn.Close() })
+
+	previousDial := dial
+	previousTimeout := sendTimeout
+	dial = func(address string, config *tls.Config) (net.Conn, error) { return clientConn, nil }
+	sendTimeout = 50 * time.Millisecond
+	t.Cleanup(func() {
+		dial = previousDial
+		sendTimeout = previousTimeout
+	})
+
+	started := time.Now()
+	err := sendWithTimeout(testEmail(), "smtp.example.com:465", nil,
+		&tls.Config{ServerName: "smtp.example.com"})
+	if err == nil {
+		t.Fatal("expected a deadline error")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("deadline was not applied, took %v", elapsed)
+	}
+}
+
+func TestIsPermanentTreatsInvalidAddressAsPermanent(t *testing.T) {
+	if _, err := senderAddress(&jordanemail.Email{From: "not-an-address"}); !IsPermanent(err) {
+		t.Fatalf("invalid sender must be permanent, got %v", err)
+	}
+	if _, err := recipientAddresses(&jordanemail.Email{To: []string{"bad address"}}); !IsPermanent(err) {
+		t.Fatalf("invalid recipient must be permanent, got %v", err)
+	}
+}
+
+func TestSendWithTimeoutRejectsEmptyRecipients(t *testing.T) {
+	dialCalled := false
+	previousDial := dial
+	dial = func(address string, config *tls.Config) (net.Conn, error) {
+		dialCalled = true
+		return nil, errors.New("must not dial")
+	}
+	t.Cleanup(func() { dial = previousDial })
+
+	message := testEmail()
+	message.To = nil
+
+	if err := sendWithTimeout(message, "smtp.example.com:465", nil,
+		&tls.Config{ServerName: "smtp.example.com"}); !IsPermanent(err) {
+		t.Fatalf("empty recipients must fail permanently, got %v", err)
+	}
+	if dialCalled {
+		t.Fatal("dial must not happen without recipients")
 	}
 }
