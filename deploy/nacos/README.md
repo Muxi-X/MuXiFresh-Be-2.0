@@ -71,3 +71,9 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 ## 邮件投递配置清理
 
 验证码邮件在 `user-auth` 进程内投递，不再经过 Kafka。`infra` 的 `Kafka` 段与 `user-auth` 的 `KqConf`、`KqConsumerConf` 已经不会被读取，但配置加载用的是 `sigs.k8s.io/yaml`，未知字段会被静默忽略——留着不报错，只会让下一个人误以为它们仍生效。因此部署新版本后请删掉这三处配置。
+
+清理顺序需要注意，旧版本的消费者是 topic 的唯一读者：
+
+1. 发版前先确认没有积压：`kafka-consumer-groups.sh --describe --group user-auth-email-consumer` 的 `LAG` 列应为 0。新版本起来后不再消费，留在 topic 里的消息不会有人投递。
+2. 发版，触发一次验证码接口确认能收到邮件。
+3. 删除配置前，把 `infra` 的 `Kafka` 段与 `user-auth` 的 `KqConf`、`KqConsumerConf` 原值另存一份。回滚到旧镜像时需要这些字段，粘回去比重建更快。

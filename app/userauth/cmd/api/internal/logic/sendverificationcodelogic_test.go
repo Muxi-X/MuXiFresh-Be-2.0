@@ -54,8 +54,10 @@ func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
 	if !errors.As(err, &codeErr) {
 		t.Fatalf("expected a CodeError for the client, got %T: %v", err, err)
 	}
-	if codeErr.GetErrMsg() == "" {
-		t.Fatal("client-facing message must not be the raw queue error")
+	// 固定文案，确保队列实现细节不会直接泄露给前端。
+	const wantMsg = "邮件发送繁忙，请稍后重试"
+	if codeErr.GetErrMsg() != wantMsg {
+		t.Fatalf("unexpected client-facing message: %q", codeErr.GetErrMsg())
 	}
 
 	if server.Exists(globalKey.Register + "user@example.com") {
