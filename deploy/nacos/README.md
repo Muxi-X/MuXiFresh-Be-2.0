@@ -74,8 +74,17 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 
 旧版本的消费者是这个 topic 的唯一读者，切换窗口里没有被消费的消息不会有人投递。切换前先选一种口径：
 
-- **零丢失**：先在入口层摘掉验证码接口的流量，让进行中的请求写完 Kafka。此时旧实例仍在消费，确认 `kafka-consumer-groups.sh --describe --group user-auth-email-consumer` 各分区 `LAG` 为 0 后，再停旧实例并发布新版本。注意生产者与消费者同进程，单纯「先停旧实例」会连消费者一起停掉，反而留下积压。
-- **可接受少量丢失**：直接发版，切换瞬间还在 Kafka 里的验证码收不到，用户重发即可（验证码仍在 Redis 里，TTL 30 分钟）。
+- **零丢失**：先在入口层摘掉验证码接口的流量，让进行中的请求写完 Kafka。此时旧实例仍在消费，确认消费组各分区 `LAG` 为 0 后，再停旧实例并发布新版本。注意生产者与消费者同进程，单纯「先停旧实例」会连消费者一起停掉，反而留下积压。
+- **可接受少量丢失**：直接发版，切换瞬间还在 Kafka 里的验证码收不到，用户重发即可（验证码仍在 Redis 里，有效期为 `EmailCodeExpired` 配置的分钟数，当前 30）。
+
+查积压时用旧 `user-auth` 配置里的 `KqConsumerConf.Group` 与 Topic（当前是 `user-auth-email-consumer` / `user-auth-email`），broker 地址取旧集群的 `Brokers`，认证参数取同一份配置——不要假设固定的组名或地址：
+
+```
+kafka-consumer-groups.sh --bootstrap-server <旧集群地址> --command-config <含 SASL 凭据的配置文件> \
+  --describe --group <KqConsumerConf.Group>
+```
+
+`LAG` 为 0 只说明消息被消费，不等于邮件已发出：投递是 best effort，SMTP 失败的邮件同样会被 commit。drain 期间要同时看旧实例日志有没有 `send email ... failed after` / `drop undeliverable email`，有失败就等用户重发，不要直接把这些消息当成已送达。
 
 发版之后：
 
