@@ -39,9 +39,10 @@ var closeTimeout = 3 * time.Second
 
 // Message 是一条待投递的验证码邮件。
 type Message struct {
-	Email    string
-	Type     string
-	RandCode string
+	Email         string
+	Type          string
+	RandCode      string
+	ExpireMinutes int
 }
 
 var (
@@ -52,8 +53,9 @@ var (
 )
 
 // Sender 投递一条邮件。生产用 email.Send，测试可注入替身，
-// 避免用例依赖真实 SMTP。
-type Sender func(mailbox, typ, code string) error
+// 避免用例依赖真实 SMTP。expireMinutes 是验证码的实际有效期，
+// 由调用方从配置里取，用于渲染邮件正文。
+type Sender func(mailbox, typ, code string, expireMinutes int) error
 
 // sleep 可在测试中替换，跳过重试退避。
 var sleep = time.Sleep
@@ -178,7 +180,7 @@ func (m *Mailer) deliver(msg Message) {
 			sleep(time.Duration(attempt) * sendRetryDelay)
 		}
 
-		lastErr = m.sender(msg.Email, msg.Type, msg.RandCode)
+		lastErr = m.sender(msg.Email, msg.Type, msg.RandCode, msg.ExpireMinutes)
 		if lastErr == nil {
 			return
 		}

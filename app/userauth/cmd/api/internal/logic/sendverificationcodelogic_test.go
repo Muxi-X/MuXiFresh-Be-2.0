@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/mailer"
@@ -37,7 +38,7 @@ func newSendVerificationCodeLogic(t *testing.T, queue *mailer.Mailer) (*SendVeri
 }
 
 func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
-	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, code string) error { return nil })
+	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error { return nil })
 	queue.Close()
 
 	logic, server := newSendVerificationCodeLogic(t, queue)
@@ -66,8 +67,12 @@ func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
 }
 
 func TestSendVerificationCodeKeepsCodeWhenEnqueued(t *testing.T) {
-	// 注入空发送器，避免用例触发真实 SMTP 与重试退避。
-	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, code string) error { return nil })
+	// 注入空发送器，避免用例触发真实 SMTP 与重试退避；顺带断言有效期来自配置。
+	gotExpire := make(chan int, 1)
+	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error {
+		gotExpire <- expireMinutes
+		return nil
+	})
 	t.Cleanup(queue.Close)
 
 	logic, server := newSendVerificationCodeLogic(t, queue)
@@ -81,5 +86,14 @@ func TestSendVerificationCodeKeepsCodeWhenEnqueued(t *testing.T) {
 
 	if !server.Exists(globalKey.Register + "user@example.com") {
 		t.Fatal("verification code must stay after a successful enqueue")
+	}
+
+	select {
+	case expire := <-gotExpire:
+		if expire != 10 { // 测试配置里的 EmailCodeExpired
+			t.Fatalf("mail must carry the configured TTL, got %d minutes", expire)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("message was not delivered")
 	}
 }

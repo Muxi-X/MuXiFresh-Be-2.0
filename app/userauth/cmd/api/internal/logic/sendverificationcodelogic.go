@@ -42,9 +42,10 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	}
 
 	body := mailer.Message{
-		Email:    email,
-		Type:     req.Type,
-		RandCode: randCode,
+		Email:         email,
+		Type:          req.Type,
+		RandCode:      randCode,
+		ExpireMinutes: code.EmailCodeExpired,
 	}
 
 	if err = l.svcCtx.Mailer.Enqueue(body); err != nil {

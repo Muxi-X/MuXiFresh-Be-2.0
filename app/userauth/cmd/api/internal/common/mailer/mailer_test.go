@@ -34,7 +34,7 @@ func TestDeliverRetriesTransientFailureThenSucceeds(t *testing.T) {
 	stubSleep(t)
 
 	attempts := 0
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		attempts++
 		if attempts < maxSendAttempts {
 			return errors.New("temporary smtp failure")
@@ -53,7 +53,7 @@ func TestDeliverStopsAfterExhaustingRetries(t *testing.T) {
 	stubSleep(t)
 
 	attempts := 0
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		attempts++
 		return errors.New("smtp down")
 	}
@@ -69,7 +69,7 @@ func TestDeliverDoesNotRetryPermanentFailure(t *testing.T) {
 	stubSleep(t)
 
 	attempts := 0
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		attempts++
 		return email.ErrInvalidEmailType
 	}
@@ -85,7 +85,7 @@ func TestDeliverDoesNotRetrySMTP5xx(t *testing.T) {
 	stubSleep(t)
 
 	attempts := 0
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		attempts++
 		return &textproto.Error{Code: 550, Msg: "mailbox unavailable"}
 	}
@@ -99,7 +99,7 @@ func TestDeliverDoesNotRetrySMTP5xx(t *testing.T) {
 
 func TestDeliverPassesCodeThrough(t *testing.T) {
 	var gotCode string
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		gotCode = code
 		return nil
 	}
@@ -113,7 +113,7 @@ func TestDeliverPassesCodeThrough(t *testing.T) {
 
 func TestEnqueueDeliversMessage(t *testing.T) {
 	received := make(chan Message, 1)
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		received <- Message{Email: mailbox, Type: typ, RandCode: code}
 		return nil
 	}
@@ -139,7 +139,7 @@ func TestEnqueueDeliversMessage(t *testing.T) {
 func TestEnqueueReturnsErrQueueFull(t *testing.T) {
 	started := make(chan struct{}, 1)
 	block := make(chan struct{})
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		started <- struct{}{}
 		<-block
 		return nil
@@ -165,7 +165,7 @@ func TestEnqueueReturnsErrQueueFull(t *testing.T) {
 }
 
 func TestEnqueueAfterCloseReturnsErrClosed(t *testing.T) {
-	m := NewWithSender(1, 1, func(mailbox, typ, code string) error { return nil })
+	m := NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error { return nil })
 	m.Close()
 
 	if err := m.Enqueue(Message{Email: "a@b.com", Type: "register", RandCode: "A"}); !errors.Is(err, ErrClosed) {
@@ -175,7 +175,7 @@ func TestEnqueueAfterCloseReturnsErrClosed(t *testing.T) {
 
 func TestCloseDrainsQueuedMessages(t *testing.T) {
 	delivered := make(chan string, 2)
-	sender := func(mailbox, typ, code string) error {
+	sender := func(mailbox, typ, code string, expireMinutes int) error {
 		delivered <- mailbox
 		return nil
 	}
@@ -203,7 +203,7 @@ func TestCloseDrainsQueuedMessages(t *testing.T) {
 }
 
 func TestNewWithRejectsInvalidValues(t *testing.T) {
-	sender := func(mailbox, typ, code string) error { return nil }
+	sender := func(mailbox, typ, code string, expireMinutes int) error { return nil }
 
 	for _, tc := range []struct {
 		name      string
@@ -236,7 +236,7 @@ func TestNewWithRejectsInvalidValues(t *testing.T) {
 
 func TestCloseGivesUpAfterTimeout(t *testing.T) {
 	block := make(chan struct{})
-	m := NewWithSender(1, 1, func(mailbox, typ, code string) error {
+	m := NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error {
 		<-block
 		return nil
 	})
@@ -262,7 +262,7 @@ func TestCloseGivesUpAfterTimeout(t *testing.T) {
 }
 
 func TestCloseIsIdempotent(t *testing.T) {
-	m := NewWithSender(1, 1, func(mailbox, typ, code string) error { return nil })
+	m := NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error { return nil })
 	m.Close()
 	m.Close()
 
@@ -272,7 +272,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 }
 
 func TestConcurrentEnqueueAndClose(t *testing.T) {
-	m := NewWithSender(16, 4, func(mailbox, typ, code string) error { return nil })
+	m := NewWithSender(16, 4, func(mailbox, typ, code string, expireMinutes int) error { return nil })
 
 	const writers = 8
 	// started 只表示 writer 已进入循环；真正的重叠由两点保证：

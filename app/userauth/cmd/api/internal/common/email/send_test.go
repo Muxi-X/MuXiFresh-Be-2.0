@@ -41,6 +41,10 @@ func TestSendUsesImplicitTLS(t *testing.T) {
 		if len(message.To) != 1 || message.To[0] != "recipient@example.com" {
 			t.Fatalf("unexpected recipients: %v", message.To)
 		}
+		// 正文时长必须来自参数，不能写死，否则配置改了文案会再次漂移。
+		if !strings.Contains(string(message.HTML), "30 分钟") {
+			t.Fatalf("mail text does not carry the configured validity window")
+		}
 		if auth == nil {
 			t.Fatal("SMTP auth must be configured")
 		}
@@ -49,7 +53,7 @@ func TestSendUsesImplicitTLS(t *testing.T) {
 		return expectedError
 	}
 
-	err := Send("recipient@example.com", "set_password", "ABC123")
+	err := Send("recipient@example.com", "set_password", "ABC123", 30)
 	if !errors.Is(err, expectedError) {
 		t.Fatalf("expected send error %v, got %v", expectedError, err)
 	}
@@ -92,7 +96,7 @@ func TestSendEmbedsProvidedCode(t *testing.T) {
 		return nil
 	}
 
-	if err := Send("recipient@example.com", "set_password", randCode); err != nil {
+	if err := Send("recipient@example.com", "set_password", randCode, 30); err != nil {
 		t.Fatalf("unexpected send error: %v", err)
 	}
 	if !strings.Contains(capturedBody, randCode) {
@@ -106,7 +110,7 @@ func TestSendRejectsInvalidType(t *testing.T) {
 
 	eInfo = EmailInfo{Host: "smtp.example.com", Port: "465"}
 
-	err := Send("recipient@example.com", "unknown_type", "CODE42")
+	err := Send("recipient@example.com", "unknown_type", "CODE42", 30)
 	if !errors.Is(err, ErrInvalidEmailType) {
 		t.Fatalf("expected %v, got %v", ErrInvalidEmailType, err)
 	}
@@ -118,7 +122,7 @@ func TestSendRejectsMissingCode(t *testing.T) {
 
 	eInfo = EmailInfo{Host: "smtp.example.com", Port: "465"}
 
-	err := Send("recipient@example.com", "set_password", "")
+	err := Send("recipient@example.com", "set_password", "", 30)
 	if !errors.Is(err, ErrMissingEmailCode) {
 		t.Fatalf("expected %v, got %v", ErrMissingEmailCode, err)
 	}
