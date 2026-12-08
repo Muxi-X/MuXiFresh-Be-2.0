@@ -72,8 +72,12 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 
 验证码邮件在 `user-auth` 进程内投递，不再经过 Kafka。`infra` 的 `Kafka` 段与 `user-auth` 的 `KqConf`、`KqConsumerConf` 已经不会被读取，但配置加载用的是 `sigs.k8s.io/yaml`，未知字段会被静默忽略——留着不报错，只会让下一个人误以为它们仍生效。因此部署新版本后请删掉这三处配置。
 
-清理顺序需要注意，旧版本的消费者是 topic 的唯一读者：
+旧版本的消费者是这个 topic 的唯一读者，切换窗口里没有被消费的消息不会有人投递。切换前先选一种口径：
 
-1. 发版前先确认没有积压：`kafka-consumer-groups.sh --describe --group user-auth-email-consumer` 的 `LAG` 列应为 0。新版本起来后不再消费，留在 topic 里的消息不会有人投递。
-2. 发版，触发一次验证码接口确认能收到邮件。
-3. 删除配置前，把 `infra` 的 `Kafka` 段与 `user-auth` 的 `KqConf`、`KqConsumerConf` 原值另存一份。回滚到旧镜像时需要这些字段，粘回去比重建更快。
+- **零丢失**：先在入口层摘掉验证码接口的流量，让进行中的请求写完 Kafka。此时旧实例仍在消费，确认 `kafka-consumer-groups.sh --describe --group user-auth-email-consumer` 各分区 `LAG` 为 0 后，再停旧实例并发布新版本。注意生产者与消费者同进程，单纯「先停旧实例」会连消费者一起停掉，反而留下积压。
+- **可接受少量丢失**：直接发版，切换瞬间还在 Kafka 里的验证码收不到，用户重发即可（验证码仍在 Redis 里，TTL 30 分钟）。
+
+发版之后：
+
+1. 触发一次验证码接口，确认能收到邮件。
+2. 删除配置前，把 `infra` 的 `Kafka` 段与 `user-auth` 的 `KqConf`、`KqConsumerConf` 原值另存一份。回滚到旧镜像时需要这些字段，粘回去比重建更快。
