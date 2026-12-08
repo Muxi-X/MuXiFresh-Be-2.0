@@ -1,7 +1,7 @@
 package svc
 
 import (
-	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/producer"
+	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/mailer"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/accountcenterclient"
 	"MuXiFresh-Be-2.0/common/rpcauth"
@@ -12,7 +12,7 @@ import (
 
 type ServiceContext struct {
 	Config              config.Config
-	KqPusher            *producer.Pusher
+	Mailer              *mailer.Mailer
 	RedisClient         *redis.Redis
 	AccountCenterClient accountcenterclient.AccountCenterClient
 }
@@ -28,7 +28,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	return &ServiceContext{
 		Config:              c,
-		KqPusher:            producer.NewPusher(c.KqConf),
+		Mailer:              mailer.New(),
 		RedisClient:         redis.MustNewRedis(c.Infra.Redis),
 		AccountCenterClient: accountcenterclient.NewAccountCenterClient(zrpc.MustNewClient(c.AccountCenterConf, rpcOpts...)),
 	}

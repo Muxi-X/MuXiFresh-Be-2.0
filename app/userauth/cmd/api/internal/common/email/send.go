@@ -4,14 +4,18 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
+	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
 	"MuXiFresh-Be-2.0/common/convert"
 	"MuXiFresh-Be-2.0/common/globalKey"
 
 	"github.com/jordan-wright/email"
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type EmailInfo struct {
@@ -27,8 +31,8 @@ var eInfo EmailInfo
 // callers should not retry it.
 var ErrInvalidEmailType = fmt.Errorf("invalid email type")
 
-// ErrMissingEmailCode marks a message without a code, e.g. one produced by an
-// older API version still in the Kafka backlog during a rolling deploy.
+// ErrMissingEmailCode marks a message without a code. The API always generates one,
+// so this is a defensive check kept for callers that construct messages directly.
 var ErrMissingEmailCode = fmt.Errorf("missing email code")
 
 // IsPermanent reports whether err can never be delivered by retrying: bad
@@ -48,10 +52,128 @@ func IsPermanent(err error) bool {
 	return false
 }
 
-var sendWithTLS = func(message *email.Email, address string, auth smtp.Auth, config *tls.Config) error {
-	return message.SendWithTLS(address, auth, config)
+const (
+	// dialTimeout 限住 TCP/TLS 握手，sendTimeout 限住整个 SMTP 会话。
+	// 两者缺一都会让投递 worker 卡死：进程内有界队列没有 Kafka 那样的
+	// 外部缓冲，worker 被卡死后队列会填满，发码接口也会跟着失败。
+	dialTimeout = 10 * time.Second
+	sendTimeout = 30 * time.Second
+)
+
+var sendWithTLS = sendWithTimeout
+
+// dial 抽成变量，测试可以用 net.Pipe 替换掉真实 TLS 连接。
+var dial = func(address string, config *tls.Config) (net.Conn, error) {
+	return tls.DialWithDialer(&net.Dialer{Timeout: dialTimeout}, "tcp", address, config)
 }
 
+// sendWithTimeout 按 jordan-wright/email 的步骤发送邮件，但自己建立连接，
+// 以便注入拨号超时与会话 deadline（该库里 tls.Dial 与后续读写都没有超时）。
+func sendWithTimeout(message *email.Email, address string, auth smtp.Auth, config *tls.Config) error {
+	// 先做本地校验与编码：配置写错时不该先握手再报错。
+	sender, err := senderAddress(message)
+	if err != nil {
+		return err
+	}
+	recipients, err := recipientAddresses(message)
+	if err != nil {
+		return err
+	}
+	body, err := message.Bytes()
+	if err != nil {
+		return err
+	}
+
+	conn, err := dial(address, config)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if err = conn.SetDeadline(time.Now().Add(sendTimeout)); err != nil {
+		return err
+	}
+
+	client, err := smtp.NewClient(conn, config.ServerName)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	return sendSession(client, sender, recipients, body, auth)
+}
+
+// sendSession 完成 SMTP 会话。DATA 之后的 QUIT 失败不影响投递结果：
+// 服务器已经回过 250，再返回错误会让上层重复投递同一封邮件。
+func sendSession(client *smtp.Client, sender string, recipients []string, body []byte, auth smtp.Auth) error {
+	if err := client.Hello("localhost"); err != nil {
+		return err
+	}
+	if auth != nil {
+		if ok, _ := client.Extension("AUTH"); ok {
+			if err := client.Auth(auth); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := client.Mail(sender); err != nil {
+		return err
+	}
+	for _, recipient := range recipients {
+		if err := client.Rcpt(recipient); err != nil {
+			return err
+		}
+	}
+
+	writer, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err = writer.Write(body); err != nil {
+		return err
+	}
+	if err = writer.Close(); err != nil {
+		return err
+	}
+
+	if err := client.Quit(); err != nil {
+		logx.Errorf("smtp quit failed after delivery: %v", err)
+	}
+
+	return nil
+}
+
+func senderAddress(message *email.Email) (string, error) {
+	from := message.Sender
+	if from == "" {
+		from = message.From
+	}
+
+	parsed, err := mail.ParseAddress(from)
+	if err != nil {
+		return "", err
+	}
+
+	return parsed.Address, nil
+}
+
+func recipientAddresses(message *email.Email) ([]string, error) {
+	addresses := make([]string, 0, len(message.To)+len(message.Cc)+len(message.Bcc))
+	addresses = append(append(append(addresses, message.To...), message.Cc...), message.Bcc...)
+
+	for i, address := range addresses {
+		parsed, err := mail.ParseAddress(address)
+		if err != nil {
+			return nil, err
+		}
+		addresses[i] = parsed.Address
+	}
+
+	return addresses, nil
+}
+
+// Load 缓存 SMTP 连接参数。发送前必须先调用。
 func Load(c config.Config) {
 	eInfo = EmailInfo{
 		Host:     c.Infra.SMTP.Host,
@@ -61,8 +183,15 @@ func Load(c config.Config) {
 	}
 }
 
+// Ready reports whether Load produced a usable SMTP configuration. 四项都要有：
+// Send 始终构造 PlainAuth，缺任一项都只会在投递时失败——而 mailer 的 worker 在
+// 进程启动阶段就开工，缺配置会变成「每封都失败、只靠日志才能发现」。
+func Ready() bool {
+	return eInfo.Host != "" && eInfo.Port != "" && eInfo.UserName != "" && eInfo.Password != ""
+}
+
 // Send delivers an already-generated verification code. The code is persisted
-// synchronously by the API before the Kafka push, so delivery here is best
+// synchronously by the API before it is enqueued, so delivery here is best
 // effort: it never writes Redis, and a send failure does not invalidate the code.
 func Send(Email string, Type string, randCode string) error {
 	if Type != globalKey.Register && Type != globalKey.SetPassword && Type != globalKey.SetEmail {

@@ -13,9 +13,7 @@ require (
 	github.com/mojocn/base64Captcha v1.3.5
 	github.com/nacos-group/nacos-sdk-go v1.1.6
 	github.com/qiniu/go-sdk/v7 v7.17.0
-	github.com/segmentio/kafka-go v0.4.38
 	github.com/xuri/excelize/v2 v2.9.1
-	github.com/zeromicro/go-queue v1.1.8
 	github.com/zeromicro/go-zero v1.4.5
 	go.mongodb.org/mongo-driver v1.12.0
 	google.golang.org/grpc v1.64.0
@@ -68,7 +66,6 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/openzipkin/zipkin-go v0.4.1 // indirect
 	github.com/pelletier/go-toml/v2 v2.0.9 // indirect
-	github.com/pierrec/lz4/v4 v4.1.17 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/prometheus/client_golang v1.16.0 // indirect
 	github.com/prometheus/client_model v0.3.0 // indirect

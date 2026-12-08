@@ -3,7 +3,6 @@ package infra
 import (
 	"reflect"
 
-	"github.com/zeromicro/go-queue/kq"
 	"github.com/zeromicro/go-zero/core/discov"
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
@@ -15,7 +14,6 @@ type Config struct {
 	MongoDB       MongoDBConf
 	Redis         redis.RedisConf
 	Etcd          EtcdConf
-	Kafka         KafkaConf
 	SMTP          SMTPConf
 	ObjectStorage ObjectStorageConf
 	Middlewares   MiddlewaresConf
@@ -65,12 +63,6 @@ type EtcdConf struct {
 	InsecureSkipVerify bool
 }
 
-type KafkaConf struct {
-	Brokers  []string
-	Username string
-	Password string
-}
-
 type SMTPConf struct {
 	Host     string
 	Port     string
@@ -105,18 +97,6 @@ func (c Config) ApplyEtcd(targets ...*discov.EtcdConf) {
 		target.CertKeyFile = c.Etcd.CertKeyFile
 		target.CACertFile = c.Etcd.CACertFile
 		target.InsecureSkipVerify = c.Etcd.InsecureSkipVerify
-	}
-}
-
-func (c Config) ApplyKafka(targets ...*kq.KqConf) {
-	for _, target := range targets {
-		if target == nil {
-			continue
-		}
-
-		target.Brokers = append([]string(nil), c.Kafka.Brokers...)
-		target.Username = c.Kafka.Username
-		target.Password = c.Kafka.Password
 	}
 }
 
