@@ -183,9 +183,9 @@ func Load(c config.Config) {
 	}
 }
 
-// Ready reports whether Load produced a usable SMTP configuration. 四项都要有：
-// Send 始终构造 PlainAuth，缺任一项都只会在投递时失败——而 mailer 的 worker 在
-// 进程启动阶段就开工，缺配置会变成「每封都失败、只靠日志才能发现」。
+// Ready reports whether Load produced a usable SMTP configuration. 本服务不支持
+// 无 AUTH 的中继，所以 Host/Port/UserName/Password 四项缺任一项都按配置不全处理，
+// 由调用方在启动阶段失败，而不是让 worker 跑起来后每封信都失败。
 func Ready() bool {
 	return eInfo.Host != "" && eInfo.Port != "" && eInfo.UserName != "" && eInfo.Password != ""
 }

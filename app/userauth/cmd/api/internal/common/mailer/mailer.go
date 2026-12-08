@@ -71,7 +71,7 @@ type Mailer struct {
 // 否则 worker 会用空的 SMTP 配置持续发信失败，这里直接 fail fast。
 func New() *Mailer {
 	if !email.Ready() {
-		panic("mailer started before email.Load")
+		panic("mailer started with unusable email config: email.Load not called, or SMTP Host/Port/UserName/Password incomplete")
 	}
 
 	return NewWith(DefaultCapacity, DefaultWorkers)
