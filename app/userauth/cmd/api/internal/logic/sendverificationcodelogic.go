@@ -2,12 +2,13 @@ package logic
 
 import (
 	"context"
-	"encoding/json"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
+	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/mailer"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/types"
 	"MuXiFresh-Be-2.0/common/tool"
+	"MuXiFresh-Be-2.0/common/xerr"
 
 	"github.com/zeromicro/go-zero/core/logx"
 )
@@ -26,39 +27,33 @@ func NewSendVerificationCodeLogic(ctx context.Context, svcCtx *svc.ServiceContex
 	}
 }
 
-// pushMessage is what the email consumer receives. It carries the already
-// generated code so delivery stays best effort and never decides code validity.
-type pushMessage struct {
-	Email    string `json:"email"`
-	Type     string `json:"type"`
-	RandCode string `json:"rand_code"`
-}
-
+// SendVerificationCode 生成验证码并同步写入 Redis，然后交给进程内队列投递邮件。
+// 队列满或已关闭时回滚验证码，保证接口返回成功必然对应一个可校验的码。
 func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCodeReq) (resp *types.SendEmailCodeResp, err error) {
 	email, err := tool.ValidateEmail(req.Email)
 	if err != nil {
 		return nil, err
 	}
 	// Generate and persist the code synchronously so that a successful response
-	// guarantees the code can be verified, independent of Kafka/SMTP delivery.
+	// guarantees the code can be verified, independent of email delivery.
 	randCode := tool.RandStringBytes(6)
 	if err = code.SetEmailCode(req.Type, email, randCode); err != nil {
 		return nil, err
 	}
 
-	body, err := json.Marshal(pushMessage{
-		Email:    email,
-		Type:     req.Type,
-		RandCode: randCode,
-	})
-	if err != nil {
-		l.rollback(email, req.Type, randCode)
-		return nil, err
+	body := mailer.Message{
+		Email:         email,
+		Type:          req.Type,
+		RandCode:      randCode,
+		ExpireMinutes: code.EmailCodeExpired,
 	}
 
-	if err = l.svcCtx.KqPusher.Push(l.ctx, string(body)); err != nil {
+	if err = l.svcCtx.Mailer.Enqueue(body); err != nil {
 		l.rollback(email, req.Type, randCode)
-		return nil, err
+		// 队列满/已关闭是运维状态而非用户输入问题，日志记细节，
+		// 返回给前端的是稳定文案，避免把队列实现泄露成提示语。
+		l.Errorf("enqueue verification email for type %s failed: %v", req.Type, err)
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
 	}
 
 	return &types.SendEmailCodeResp{Flag: true}, nil

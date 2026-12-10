@@ -10,7 +10,7 @@ help:
 	@echo "  fmt     gofmt -w . (write formatting)"
 	@echo "  fmt-check  fail if any file is not gofmt-formatted"
 	@echo "  vet     go vet ./..."
-	@echo "  test    go test ./..."
+	@echo "  test    go test -race ./..."
 	@echo "  tidy    go mod tidy"
 	@echo "  lint    fmt-check + vet + test"
 
@@ -33,7 +33,7 @@ vet:
 
 .PHONY: test
 test:
-	$(GO) test $(GO_PACKAGES)
+	$(GO) test -race $(GO_PACKAGES)
 
 .PHONY: tidy
 tidy:
