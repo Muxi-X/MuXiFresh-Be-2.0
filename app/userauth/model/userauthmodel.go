@@ -16,7 +16,7 @@ type (
 	// and implement the added methods in customUserAuthModel.
 	UserAuthModel interface {
 		userAuthModel
-		FindOneByEmailAndPassword(ctx context.Context, Email string, Password string) (*UserAuth, error)
+		FindOneByEmail(ctx context.Context, Email string) (*UserAuth, error)
 		FindOneByUserId(ctx context.Context, userId primitive.ObjectID) (*UserAuth, error)
 		UpdateByEmail(ctx context.Context, data *UserAuth) (*mongo.UpdateResult, error)
 		UpdateByUserId(ctx context.Context, data *UserAuth) (*mongo.UpdateResult, error)
@@ -43,10 +43,10 @@ func (m *customUserAuthModel) UpdateByUserId(ctx context.Context, data *UserAuth
 	return res, err
 }
 
-func (m *customUserAuthModel) FindOneByEmailAndPassword(ctx context.Context, Email string, Password string) (*UserAuth, error) {
+func (m *customUserAuthModel) FindOneByEmail(ctx context.Context, Email string) (*UserAuth, error) {
 	var data UserAuth
 
-	err := m.conn.FindOne(ctx, &data, bson.M{"email": Email, "password": Password})
+	err := m.conn.FindOne(ctx, &data, bson.M{"email": Email})
 
 	switch err {
 	case nil:
