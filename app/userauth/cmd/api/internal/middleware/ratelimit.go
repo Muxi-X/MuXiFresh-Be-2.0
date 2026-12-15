@@ -20,7 +20,7 @@ type rule struct {
 
 // 认证与发码接口按 IP 做请求保护；窗口与配额为保守默认值，防止邮箱轰炸、
 // 在线撞库以及把 ccnuLogin 当成学校 CAS 的密码验证 oracle。
-// 本中间件只做 IP 请求保护；发码接口的实际发送配额由业务层按邮箱统计。
+// 本中间件只做 IP 请求保护；#95 会在业务层额外按邮箱统计实际发送配额。
 var defaultRules = map[string]rule{
 	"/api/v2/auth/login":                  {period: 60, quota: 10},
 	"/api/v2/auth/register":               {period: 60, quota: 5},
@@ -72,10 +72,10 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // ClientIP 解析真实客户端 IP。生产链路为 Caddy -> gateway -> userauth：
-// Caddy 写入客户端 IP，gateway 的 ReverseProxy 又会追加一跳内网代理地址，
-// 因此不能简单取最右侧（会得到 Caddy 容器 IP，所有用户共享同一个桶）。
-// 只有在直连对端是内网/本机代理时才采信 XFF，并从右向左跳过内网代理跳，
-// 取第一个非内网地址；若全为内网则回退最左侧。没有可信代理头时用 RemoteAddr。
+// Caddy 写入客户端 IP，gateway 的 ReverseProxy 又会追加一跳内网代理地址。
+// 仅在直连对端是内网/本机代理时采信 XFF：只剥离末尾一跳内网代理地址，
+// 从右向左取第一个合法地址（允许为内网客户端）；非法片段跳过，
+// 无可用地址时回落 RemoteAddr。
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || host == "" {
