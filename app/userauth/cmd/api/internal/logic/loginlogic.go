@@ -3,7 +3,6 @@ package logic
 import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/accountcenterclient"
 	"MuXiFresh-Be-2.0/common/ctxData"
-	"MuXiFresh-Be-2.0/common/tool"
 	"context"
 	"github.com/golang-jwt/jwt/v4"
 	"time"
@@ -32,7 +31,7 @@ func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err erro
 
 	loginResp, err := l.svcCtx.AccountCenterClient.Login(l.ctx, &accountcenterclient.LoginVerifyReq{
 		Email:    req.UserName,
-		Password: tool.EncryptedPasswordMD5(req.Password),
+		Password: req.Password,
 	})
 	if err != nil {
 		return nil, err

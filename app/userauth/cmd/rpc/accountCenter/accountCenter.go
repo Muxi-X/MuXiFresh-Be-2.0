@@ -24,6 +24,17 @@ func main() {
 
 	var c config.Config
 	nacos.MustLoadService("accountCenter", &c, &c.Infra)
+	// 认证请求含密码等敏感字段，禁止 go-zero 服务端统计拦截器记录请求体。
+	for _, method := range []string{
+		pb.AccountCenterClient_Register_FullMethodName,
+		pb.AccountCenterClient_Login_FullMethodName,
+		pb.AccountCenterClient_SetPassword_FullMethodName,
+		pb.AccountCenterClient_CcnuLogin_FullMethodName,
+		pb.AccountCenterClient_SetStudentID_FullMethodName,
+		pb.AccountCenterClient_SetEmail_FullMethodName,
+	} {
+		zrpc.DontLogContentForMethod(method)
+	}
 	ctx := svc.NewServiceContext(c)
 
 	s := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
