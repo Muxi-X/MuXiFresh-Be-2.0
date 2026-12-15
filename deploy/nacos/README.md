@@ -49,6 +49,22 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 - 中间件开关（`Middlewares`，如 `Recover`）
 - RPC 鉴权共享密钥（`RpcAuth.Token`）：服务间 RPC 调用鉴权，所有 RPC server/API client 共享；**缺失时全部服务启动失败（fail closed）**，上线前必须先配好
 
+## test-api 评分答案配置
+
+`test-api` 的评分答案不再写死在源码中，必须在其 Data ID（`test-api`）中配置 `ExamKey` 段，缺少 `QuestionNumbers`、`Dimensions` 或 `Answers` 时服务启动即失败：
+
+```yaml
+ExamKey:
+  QuestionNumbers: []   # 题目文本编号顺序
+  Dimensions:           # 各维度包含的题目文本编号
+    - Type: A
+      Numbers: []
+  SpecialB: []          # 特殊计分题：{TextNumber, Answer}
+  Answers: []           # 常规答案：{TextNumber, Answer}
+```
+
+实际答案值只维护在云端 Nacos，不要写入仓库。上线顺序：先把现网答案迁移成上面的 `ExamKey` 写入 `test-api` 配置（保留一份离线备份，仓库历史里的旧答案也应视为已泄露、建议评估是否换题），再合并并部署本改动；否则 `test-api` 会因配置校验失败而启动失败。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |

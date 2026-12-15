@@ -19,6 +19,9 @@ func main() {
 
 	var c config.Config
 	nacos.MustLoadService("test-api", &c, &c.Infra)
+	if err := c.ExamKey.Validate(); err != nil {
+		panic("test-api exam key config: " + err.Error())
+	}
 
 	server := rest.MustNewServer(c.RestConf)
 	defer server.Stop()
