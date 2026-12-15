@@ -64,6 +64,12 @@ func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
 	if server.Exists(globalKey.Register + "user@example.com") {
 		t.Fatal("verification code must be rolled back when it cannot be enqueued")
 	}
+	quotaKey := code.SendCodeQuotaPrefix + "user@example.com"
+	if server.Exists(quotaKey) {
+		if v, err := server.Get(quotaKey); err != nil || v != "0" {
+			t.Fatalf("failed enqueue must release send quota, value=%q err=%v", v, err)
+		}
+	}
 }
 
 func TestSendVerificationCodeQuotaCountsOnlySuccessfulValidation(t *testing.T) {
@@ -102,6 +108,9 @@ func TestSendVerificationCodeQuotaCountsOnlySuccessfulValidation(t *testing.T) {
 	}
 	if codeErr.GetErrMsg() != "验证码发送过于频繁，请稍后重试" {
 		t.Fatalf("unexpected quota message: %q", codeErr.GetErrMsg())
+	}
+	if codeErr.GetErrCode() != xerr.TOO_MANY_REQUESTS_ERROR {
+		t.Fatalf("unexpected quota code: %d", codeErr.GetErrCode())
 	}
 
 	// 配额按邮箱统计，其他邮箱不受影响。
