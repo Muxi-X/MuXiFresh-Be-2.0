@@ -34,6 +34,15 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	if err != nil {
 		return nil, err
 	}
+	// 实际发码配额按邮箱统计，放在参数/图形验证码校验之后，避免失败尝试消耗正常额度。
+	allowed, err := code.TakeSendCodeQuota(l.ctx, email)
+	if err != nil {
+		l.Errorf("check send code quota for %s failed: %v", email, err)
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
+	}
+	if !allowed {
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "验证码发送过于频繁，请稍后重试")
+	}
 	// Generate and persist the code synchronously so that a successful response
 	// guarantees the code can be verified, independent of email delivery.
 	randCode := tool.RandStringBytes(6)

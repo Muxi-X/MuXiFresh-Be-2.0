@@ -55,6 +55,10 @@ func VerifyPassword(stored, password string) (match bool, needsUpgrade bool, err
 	return false, false, nil
 }
 
+func IsBcryptHash(stored string) bool {
+	return isBcryptHash(stored)
+}
+
 func isBcryptHash(stored string) bool {
 	return strings.HasPrefix(stored, "$2a$") ||
 		strings.HasPrefix(stored, "$2b$") ||

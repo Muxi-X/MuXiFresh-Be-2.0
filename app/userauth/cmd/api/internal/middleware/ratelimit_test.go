@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -90,6 +91,38 @@ func TestRateLimiterIgnoresUntrustedXFF(t *testing.T) {
 	handler(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 when spoofing XFF from public peer, got %d", rec.Code)
+	}
+}
+
+func TestRateLimiterSendCodeUsesSeparateMessage(t *testing.T) {
+	rl := newTestLimiter(t)
+	handler := rl.Handle(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/send-verification-code", nil)
+		req.RemoteAddr = "198.51.100.20:1234"
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec
+	}
+	for i := 0; i < 60; i++ {
+		if rec := send(); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: expected 200, got %d", i+1, rec.Code)
+		}
+	}
+	rec := send()
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", rec.Code)
+	}
+	var body struct {
+		Msg string `json:"msg"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body.Msg != "验证码请求过于频繁，请稍后重试" {
+		t.Fatalf("unexpected 429 message: %q", body.Msg)
 	}
 }
 

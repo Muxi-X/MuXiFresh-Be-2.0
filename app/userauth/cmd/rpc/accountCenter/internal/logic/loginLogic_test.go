@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/internal/svc"
@@ -44,10 +45,7 @@ func (f *fakeLoginUserAuthModel) UpgradePasswordIfMatch(ctx context.Context, ema
 	if f.upgradeErr != nil {
 		return false, f.upgradeErr
 	}
-	if f.upgraded {
-		return true, nil
-	}
-	return true, nil
+	return f.upgraded, nil
 }
 
 func (f *fakeLoginUserAuthModel) UpdateByEmail(ctx context.Context, data *model.UserAuth) (*mongo.UpdateResult, error) {
@@ -67,6 +65,7 @@ func TestLoginUpgradesLegacyMD5Password(t *testing.T) {
 			Password:   hex.EncodeToString(sum[:]),
 			UserInfoID: uid,
 		},
+		upgraded: true,
 	}
 	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: authModel})
 
@@ -83,6 +82,58 @@ func TestLoginUpgradesLegacyMD5Password(t *testing.T) {
 	match, needsUpgrade, err := tool.VerifyPassword(authModel.newPassword, "legacy-pass")
 	if err != nil || !match || needsUpgrade {
 		t.Fatalf("expected upgraded bcrypt hash, got match=%v upgrade=%v err=%v", match, needsUpgrade, err)
+	}
+}
+
+func TestLoginAllowsLegacyPasswordOverBcryptLimit(t *testing.T) {
+	// 旧 MD5 账号可能存在超过 bcrypt 72 字节上限的密码，应允许登录且跳过升级。
+	password := strings.Repeat("中", 25) // 75 bytes
+	sum := md5.Sum([]byte(password))
+	uid := primitive.NewObjectID()
+	authModel := &fakeLoginUserAuthModel{
+		auth: &model.UserAuth{
+			Email:      "user@example.com",
+			Password:   hex.EncodeToString(sum[:]),
+			UserInfoID: uid,
+		},
+	}
+	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: authModel})
+
+	resp, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: password})
+	if err != nil {
+		t.Fatalf("legacy long password should login, got: %v", err)
+	}
+	if resp.ID != uid.String()[10:34] {
+		t.Fatalf("unexpected user id: %q", resp.ID)
+	}
+	if authModel.upgradeCalled {
+		t.Fatal("password over bcrypt limit must skip hash upgrade")
+	}
+}
+
+func TestLoginSucceedsWhenUpgradeCASMisses(t *testing.T) {
+	// 并发改密使 CAS 条件更新未命中时，登录仍应成功且不报错。
+	sum := md5.Sum([]byte("legacy-pass"))
+	uid := primitive.NewObjectID()
+	authModel := &fakeLoginUserAuthModel{
+		auth: &model.UserAuth{
+			Email:      "user@example.com",
+			Password:   hex.EncodeToString(sum[:]),
+			UserInfoID: uid,
+		},
+		upgraded: false,
+	}
+	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: authModel})
+
+	resp, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: "legacy-pass"})
+	if err != nil {
+		t.Fatalf("login should succeed even if upgrade CAS misses: %v", err)
+	}
+	if resp.ID != uid.String()[10:34] {
+		t.Fatalf("unexpected user id: %q", resp.ID)
+	}
+	if !authModel.upgradeCalled {
+		t.Fatal("expected upgrade to be attempted")
 	}
 }
 

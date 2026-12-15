@@ -1,5 +1,12 @@
 package code
 
+import (
+	"context"
+	"errors"
+
+	"github.com/zeromicro/go-zero/core/limit"
+)
+
 const (
 	// 写入新码时同时清除旧的「已消费标记」：标记存在即代表这一代的码被用过，
 	// 新一代码写入后旧标记必须失效。
@@ -96,4 +103,16 @@ func VerifyEmailCode(prefix string, key string, value string) bool {
 	}
 	result, ok := matched.(int64)
 	return ok && result == 1
+}
+
+// TakeSendCodeQuota 扣减按邮箱统计的实际发码配额；需在校验通过后调用。
+func TakeSendCodeQuota(ctx context.Context, email string) (bool, error) {
+	if sendCodeQuotaLimiter == nil {
+		return false, errors.New("send code quota limiter not initialized")
+	}
+	state, err := sendCodeQuotaLimiter.TakeCtx(ctx, email)
+	if err != nil {
+		return false, err
+	}
+	return state != limit.OverQuota && state != limit.Unknown, nil
 }

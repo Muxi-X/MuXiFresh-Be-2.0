@@ -44,20 +44,30 @@ func (l *LoginLogic) Login(in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error) {
 		return nil, err
 	}
 	if !match {
+		// 存量 MD5 错密也要补一次等价 bcrypt 耗时，避免与未注册账号的耗时差异。
+		if !tool.IsBcryptHash(userAuth.Password) {
+			tool.EqualizePasswordTiming(in.Password)
+		}
 		return nil, model.ErrNotFound
 	}
 	if needsUpgrade {
-		// 存量无盐 MD5 在登录成功后透明升级为 bcrypt；用旧哈希做 CAS 条件，
-		// 避免覆盖并发改密结果，升级失败不阻断登录。
-		hashed, hashErr := tool.HashPassword(in.Password)
-		if hashErr != nil {
-			l.Errorf("upgrade password hash for %s failed: %v", email, hashErr)
-		} else if upgraded, updateErr := l.svcCtx.UserAuthClient.UpgradePasswordIfMatch(
-			l.ctx, email, userAuth.Password, hashed,
-		); updateErr != nil {
-			l.Errorf("upgrade password hash for %s failed: %v", email, updateErr)
-		} else if !upgraded {
-			l.Debugf("skip password hash upgrade for %s: stored hash changed concurrently", email)
+		if tool.PasswordTooLong(in.Password) {
+			// 旧 MD5 账号可能存在超过 bcrypt 72 字节上限的密码：允许登录但不升级，
+			// 用户改密时再按新规则限制长度。
+			l.Debugf("skip password hash upgrade for %s: password exceeds bcrypt limit", email)
+		} else {
+			// 存量无盐 MD5 在登录成功后透明升级为 bcrypt；用旧哈希做 CAS 条件，
+			// 避免覆盖并发改密结果，升级失败不阻断登录。
+			hashed, hashErr := tool.HashPassword(in.Password)
+			if hashErr != nil {
+				l.Errorf("upgrade password hash for %s failed: %v", email, hashErr)
+			} else if upgraded, updateErr := l.svcCtx.UserAuthClient.UpgradePasswordIfMatch(
+				l.ctx, email, userAuth.Password, hashed,
+			); updateErr != nil {
+				l.Errorf("upgrade password hash for %s failed: %v", email, updateErr)
+			} else if !upgraded {
+				l.Debugf("skip password hash upgrade for %s: stored hash changed concurrently", email)
+			}
 		}
 	}
 

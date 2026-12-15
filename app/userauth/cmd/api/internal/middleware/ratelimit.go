@@ -17,13 +17,14 @@ type rule struct {
 	quota  int
 }
 
-// 认证与发码接口按 IP 限速；窗口与配额为保守默认值，防止邮箱轰炸、
+// 认证与发码接口按 IP 做请求保护；窗口与配额为保守默认值，防止邮箱轰炸、
 // 在线撞库以及把 ccnuLogin 当成学校 CAS 的密码验证 oracle。
+// 发码接口只限制请求频率（共享出口按峰值留量），实际发送配额在业务校验后按邮箱单独计数。
 var defaultRules = map[string]rule{
 	"/api/v2/auth/login":                  {period: 60, quota: 10},
 	"/api/v2/auth/register":               {period: 60, quota: 5},
 	"/api/v2/auth/auth-set-password":      {period: 60, quota: 10},
-	"/api/v2/auth/send-verification-code": {period: 600, quota: 5},
+	"/api/v2/auth/send-verification-code": {period: 600, quota: 60},
 	"/api/v2/auth/ccnuLogin":              {period: 60, quota: 5},
 	"/api/v2/auth/set-student-id":         {period: 60, quota: 5},
 	"/api/v2/auth/email":                  {period: 60, quota: 10},
@@ -56,11 +57,11 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 		if err != nil {
 			// Redis 不可用时 fail closed，避免限速失效期间被批量爆破。
 			logx.WithContext(r.Context()).Errorf("rate limit check failed for %s: %v", r.URL.Path, err)
-			writeTooManyRequests(w)
+			writeTooManyRequests(w, r.URL.Path)
 			return
 		}
 		if state == limit.OverQuota || state == limit.Unknown {
-			writeTooManyRequests(w)
+			writeTooManyRequests(w, r.URL.Path)
 			return
 		}
 		next(w, r)
@@ -105,11 +106,15 @@ func ClientIP(r *http.Request) string {
 	return host
 }
 
-func writeTooManyRequests(w http.ResponseWriter) {
+func writeTooManyRequests(w http.ResponseWriter, path string) {
+	msg := "请求过于频繁，请稍后重试"
+	if path == "/api/v2/auth/send-verification-code" {
+		msg = "验证码请求过于频繁，请稍后重试"
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusTooManyRequests)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"code": -1,
-		"msg":  "请求过于频繁，请稍后重试",
+		"msg":  msg,
 	})
 }

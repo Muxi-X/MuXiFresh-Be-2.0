@@ -66,6 +66,53 @@ func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
 	}
 }
 
+func TestSendVerificationCodeQuotaCountsOnlySuccessfulValidation(t *testing.T) {
+	queue := mailer.NewWithSender(10, 2, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, _ := newSendVerificationCodeLogic(t, queue)
+
+	// 非法邮箱在参数校验阶段失败，不应占用实际发码配额。
+	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "not-an-email",
+		Type:  globalKey.Register,
+	}); err == nil {
+		t.Fatal("expected invalid email error")
+	}
+
+	for i := 0; i < code.SendCodeQuota; i++ {
+		if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+			Email: "quota@example.com",
+			Type:  globalKey.Register,
+		}); err != nil {
+			t.Fatalf("send %d should succeed, got: %v", i+1, err)
+		}
+	}
+
+	_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "quota@example.com",
+		Type:  globalKey.Register,
+	})
+	if err == nil {
+		t.Fatal("expected send code quota error")
+	}
+	var codeErr *xerr.CodeError
+	if !errors.As(err, &codeErr) {
+		t.Fatalf("expected CodeError, got %T: %v", err, err)
+	}
+	if codeErr.GetErrMsg() != "验证码发送过于频繁，请稍后重试" {
+		t.Fatalf("unexpected quota message: %q", codeErr.GetErrMsg())
+	}
+
+	// 配额按邮箱统计，其他邮箱不受影响。
+	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "other@example.com",
+		Type:  globalKey.Register,
+	}); err != nil {
+		t.Fatalf("other email should not share quota, got: %v", err)
+	}
+}
+
 func TestSendVerificationCodeKeepsCodeWhenEnqueued(t *testing.T) {
 	// 注入空发送器，避免用例触发真实 SMTP 与重试退避；顺带断言有效期来自配置。
 	gotExpire := make(chan int, 1)
