@@ -10,6 +10,7 @@ import (
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/handler"
+	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/middleware"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
 
 	"github.com/zeromicro/go-zero/rest"
@@ -37,6 +38,7 @@ func main() {
 		ctx.Mailer.Close()
 		server.Stop()
 	}()
+	server.Use(middleware.NewRateLimiter(ctx.RedisClient).Handle)
 	handler.RegisterHandlers(server, ctx)
 
 	//加载captcha redis 和 配置
