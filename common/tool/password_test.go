@@ -51,6 +51,20 @@ func TestPasswordLengthLimit(t *testing.T) {
 	}
 }
 
+func TestBcryptRejectsPasswordOver72Bytes(t *testing.T) {
+	password := strings.Repeat("a", 72)
+	hashed, err := HashPassword(password)
+	if err != nil {
+		t.Fatalf("hash 72-byte password: %v", err)
+	}
+	if match, _, err := VerifyPassword(hashed, password); err != nil || !match {
+		t.Fatalf("72-byte password should match, match=%v err=%v", match, err)
+	}
+	if match, _, err := VerifyPassword(hashed, password+"x"); err != nil || match {
+		t.Fatalf("password longer than 72 bytes must not match, match=%v err=%v", match, err)
+	}
+}
+
 func TestVerifyCorruptBcryptHashDoesNotError(t *testing.T) {
 	match, needsUpgrade, err := VerifyPassword("$2a$10$short", "anything")
 	if err != nil || match || needsUpgrade {

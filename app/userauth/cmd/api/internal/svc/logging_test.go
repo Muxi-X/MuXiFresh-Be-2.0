@@ -100,3 +100,25 @@ func TestSensitiveRPCSlowCallLogOmitsPassword(t *testing.T) {
 		t.Fatalf("expected slow-call log to remain, got: %s", logs)
 	}
 }
+
+func TestAllSensitiveRPCMethodsSuppressContent(t *testing.T) {
+	const marker = "sensitive-marker-value"
+	client := startFakeAccountCenter(t, func(*pb.LoginVerifyReq) (*pb.LoginVerifyResp, error) {
+		return nil, errors.New("login failed")
+	})
+	var buf bytes.Buffer
+	logx.SetWriter(logx.NewWriter(&buf))
+	t.Cleanup(func() { logx.SetWriter(logx.NewWriter(&bytes.Buffer{})) })
+
+	ctx := context.Background()
+	_, _ = client.Register(ctx, &accountcenterclient.RegisterDataReq{Email: "user@example.com", Password: marker})
+	_, _ = client.Login(ctx, &accountcenterclient.LoginVerifyReq{Email: "user@example.com", Password: marker})
+	_, _ = client.SetPassword(ctx, &accountcenterclient.SetPasswordReq{Email: "user@example.com", Password: marker})
+	_, _ = client.CcnuLogin(ctx, &accountcenterclient.CcnuLoginReq{StudentID: marker, Password: marker})
+	_, _ = client.SetStudentID(ctx, &accountcenterclient.SetStudentIDReq{UserId: marker, StudentID: marker, Password: marker})
+	_, _ = client.SetEmail(ctx, &accountcenterclient.SetEmailReq{Email: marker, UserId: marker})
+
+	if strings.Contains(buf.String(), marker) {
+		t.Fatalf("sensitive RPC log leaked request content: %s", buf.String())
+	}
+}
