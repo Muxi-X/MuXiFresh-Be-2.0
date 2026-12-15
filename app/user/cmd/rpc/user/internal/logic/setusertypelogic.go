@@ -36,7 +36,7 @@ func (l *SetUserTypeLogic) SetUserType(in *pb.SetUserTypeReq) (*pb.SetUserTypeRe
 		return nil, err
 	}
 	if update.MatchedCount == 0 {
-		return nil, fmt.Errorf("email is valid")
+		return nil, fmt.Errorf("user not found")
 	}
 	return &pb.SetUserTypeResp{
 		Flag: true,

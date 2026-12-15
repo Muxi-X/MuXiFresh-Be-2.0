@@ -1,6 +1,9 @@
 package logic
 
 import (
+	"errors"
+
+	"MuXiFresh-Be-2.0/app/userauth/model"
 	"MuXiFresh-Be-2.0/common/tool"
 	"context"
 
@@ -27,6 +30,9 @@ func NewLoginLogic(ctx context.Context, svcCtx *svc.ServiceContext) *LoginLogic 
 func (l *LoginLogic) Login(in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error) {
 	userAuth, err := l.svcCtx.UserAuthClient.FindOneByEmailAndPassword(l.ctx, tool.NormalizeEmail(in.Email), in.Password)
 	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errors.New("email or password is wrong")
+		}
 		return nil, err
 	}
 	return &pb.LoginVerifyResp{

@@ -68,7 +68,11 @@ func (l *ExportReviewExcelLogic) ExportReviewExcel(req *types.ExportReviewExcelR
 			f.NewSheet(s.name)
 		}
 		for i, h := range headers {
-			f.SetCellValue(s.name, string(rune('A'+i))+"1", h)
+			colName, err := headerColumnName(i)
+			if err != nil {
+				return nil, "", err
+			}
+			f.SetCellValue(s.name, colName+"1", h)
 		}
 		for rowIdx, r := range s.rows {
 			row := strconv.Itoa(rowIdx + 2)
@@ -96,6 +100,11 @@ func (l *ExportReviewExcelLogic) ExportReviewExcel(req *types.ExportReviewExcelR
 	}
 	fileName := fmt.Sprintf("review_%d_%s.xlsx", time.Now().Unix(), uuid.New().String())
 	return buf, fileName, nil
+}
+
+// headerColumnName 返回 Excel 列名（A..Z, AA..），避免超过 26 列时列名非法。
+func headerColumnName(zeroBasedIndex int) (string, error) {
+	return excelize.ColumnNumberToName(zeroBasedIndex + 1)
 }
 
 // groupNames 是导出按组拆 sheet 时的固定顺序与中文表名。

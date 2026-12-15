@@ -2,12 +2,14 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/review/cmd/api/internal/logic"
 	"MuXiFresh-Be-2.0/app/review/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/review/cmd/api/internal/types"
+	"MuXiFresh-Be-2.0/common/greet/response"
 	"github.com/zeromicro/go-zero/rest/httpx"
 )
 
@@ -18,14 +20,14 @@ func ExportReviewExcelHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		defer cancel()
 		var req types.ExportReviewExcelReq
 		if err := httpx.Parse(r, &req); err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
+			response.WriteError(w, errors.New("参数错误"), http.StatusBadRequest)
 			return
 		}
 
 		l := logic.NewExportReviewExcelLogic(ctx, svcCtx)
 		buf, fileName, err := l.ExportReviewExcel(&req)
 		if err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
+			response.WriteError(w, err, http.StatusBadRequest)
 			return
 		}
 
