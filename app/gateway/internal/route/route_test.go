@@ -11,7 +11,6 @@ func TestDefaultMatchesProductionPrefixes(t *testing.T) {
 		{Prefix: "/api/v2/users", Upstream: "user"},
 		{Prefix: "/api/v2/task", Upstream: "task"},
 		{Prefix: "/api/v2/review", Upstream: "review"},
-		{Prefix: "/api/v2/user/test", Upstream: "exam"},
 		{Prefix: "/api/v2/form", Upstream: "form"},
 		{Prefix: "/api/v2/recruit", Upstream: "form"},
 		{Prefix: "/api/v2/schedule", Upstream: "schedule"},
@@ -33,8 +32,6 @@ func TestMatch(t *testing.T) {
 		{path: "/api/v2/auth/login", upstream: "auth", ok: true},
 		{path: "/api/v2/auth", upstream: "auth", ok: true},
 		{path: "/api/v2/users/info/abc", upstream: "user", ok: true},
-		{path: "/api/v2/user/test", upstream: "exam", ok: true},
-		{path: "/api/v2/user/test/result", upstream: "exam", ok: true},
 		{path: "/api/v2/task/assigned/list/selected", upstream: "task", ok: true},
 		{path: "/api/v2/review/export", upstream: "review", ok: true},
 		{path: "/api/v2/form/view", upstream: "form", ok: true},
@@ -59,13 +56,13 @@ func TestMatch(t *testing.T) {
 
 func TestMatchPicksLongestPrefix(t *testing.T) {
 	rules := []Rule{
-		{Prefix: "/api/v2/user", Upstream: "user"},
-		{Prefix: "/api/v2/user/test", Upstream: "exam"},
+		{Prefix: "/api/v2/form", Upstream: "form"},
+		{Prefix: "/api/v2/form/view", Upstream: "review"},
 	}
 
-	upstream, ok := Match(rules, "/api/v2/user/test/result")
-	if !ok || upstream != "exam" {
-		t.Fatalf("Match() = (%q, %v), want (exam, true)", upstream, ok)
+	upstream, ok := Match(rules, "/api/v2/form/view/detail")
+	if !ok || upstream != "review" {
+		t.Fatalf("Match() = (%q, %v), want (review, true)", upstream, ok)
 	}
 }
 

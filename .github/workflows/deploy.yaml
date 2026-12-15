@@ -11,7 +11,6 @@ on:
       - 'app/review/**'
       - 'app/schedule/**'
       - 'app/task/**'
-      - 'app/test/**'
       - 'app/user/**'
       - 'app/userauth/**'
       - 'common/**'
@@ -57,7 +56,6 @@ jobs:
             review
             schedule
             task
-            test
             user
             userauth
           )
@@ -180,13 +178,6 @@ jobs:
               : > app/task/cmd/rpc/comment/etc/comment.yaml
               : > app/task/cmd/rpc/submission/etc/submission.yaml
               : > app/task/cmd/api/etc/task.yaml
-              ;;
-            test)
-              go build -ldflags="-s -w -buildid=" -o app/test/rpc/test ./app/test/rpc
-              go build -ldflags="-s -w -buildid=" -o app/test/api/test ./app/test/api
-              mkdir -p app/test/rpc/etc app/test/api/etc
-              : > app/test/rpc/etc/test.yaml
-              : > app/test/api/etc/test-api.yaml
               ;;
             user)
               go build -ldflags="-s -w -buildid=" -o app/user/cmd/rpc/user/user ./app/user/cmd/rpc/user
@@ -368,9 +359,6 @@ jobs:
             userauth)
               COMPOSE_SERVICE=auth
               ;;
-            test)
-              COMPOSE_SERVICE=exam
-              ;;
           esac
 
           (
@@ -384,7 +372,7 @@ jobs:
               printf '%s=%s\n' "$key" "$value" >> .env
             }
 
-            for version_key in FORM GATEWAY INTRO REVIEW SCHEDULE TASK TEST USER_VERSION USERAUTH; do
+            for version_key in FORM GATEWAY INTRO REVIEW SCHEDULE TASK USER_VERSION USERAUTH; do
               if ! grep -q "^${version_key}=" .env; then
                 printf '%s=bootstrap\n' "$version_key" >> .env
               fi

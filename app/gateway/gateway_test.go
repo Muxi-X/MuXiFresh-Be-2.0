@@ -30,7 +30,7 @@ func startUpstream(t *testing.T, name string) (*httptest.Server, config.Upstream
 }
 
 func TestGatewayRoutesEveryPrefixToItsUpstream(t *testing.T) {
-	names := []string{"auth", "user", "exam", "task", "review", "form", "schedule"}
+	names := []string{"auth", "user", "task", "review", "form", "schedule"}
 	upstreams := make([]config.Upstream, 0, len(names))
 	for _, name := range names {
 		srv, u := startUpstream(t, name)
@@ -55,7 +55,6 @@ func TestGatewayRoutesEveryPrefixToItsUpstream(t *testing.T) {
 	}{
 		{path: "/api/v2/auth/login", want: "auth"},
 		{path: "/api/v2/users/info/1", want: "user"},
-		{path: "/api/v2/user/test/result", want: "exam"},
 		{path: "/api/v2/task/assigned/list", want: "task"},
 		{path: "/api/v2/review/export", want: "review"},
 		{path: "/api/v2/form/view", want: "form"},
