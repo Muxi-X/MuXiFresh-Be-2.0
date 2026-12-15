@@ -27,9 +27,13 @@ func NewSetPasswordLogic(ctx context.Context, svcCtx *svc.ServiceContext) *SetPa
 
 func (l *SetPasswordLogic) SetPassword(in *pb.SetPasswordReq) (*pb.SetPasswordResp, error) {
 
-	_, err := l.svcCtx.UserAuthClient.UpdateByEmail(l.ctx, &model.UserAuth{
+	hashedPassword, err := tool.HashPassword(in.Password)
+	if err != nil {
+		return nil, err
+	}
+	_, err = l.svcCtx.UserAuthClient.UpdateByEmail(l.ctx, &model.UserAuth{
 		Email:    tool.NormalizeEmail(in.Email),
-		Password: in.Password,
+		Password: hashedPassword,
 	})
 	if err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ require (
 	github.com/xuri/excelize/v2 v2.9.1
 	github.com/zeromicro/go-zero v1.4.5
 	go.mongodb.org/mongo-driver v1.12.0
+	golang.org/x/crypto v0.38.0
 	google.golang.org/grpc v1.64.0
 	google.golang.org/protobuf v1.33.0
 	gopkg.in/gomail.v2 v2.0.0-20160411212932-81ebce5c23df
@@ -100,7 +101,6 @@ require (
 	go.uber.org/automaxprocs v1.5.2 // indirect
 	go.uber.org/multierr v1.9.0 // indirect
 	go.uber.org/zap v1.24.0 // indirect
-	golang.org/x/crypto v0.38.0 // indirect
 	golang.org/x/image v0.25.0 // indirect
 	golang.org/x/net v0.40.0 // indirect
 	golang.org/x/oauth2 v0.18.0 // indirect
