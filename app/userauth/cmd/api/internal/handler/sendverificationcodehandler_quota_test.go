@@ -33,8 +33,11 @@ func TestSendVerificationCodeHandlerQuotaReturns429(t *testing.T) {
 	handler := SendVerificationCodeHandler(svcCtx)
 
 	do := func() *httptest.ResponseRecorder {
+		if err := svcCtx.RedisClient.Setex("fresh:captcha:img1", "1234", 60); err != nil {
+			t.Fatalf("set captcha: %v", err)
+		}
 		req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/send-verification-code",
-			strings.NewReader(`{"email":"quota-handler@example.com","type":"register"}`))
+			strings.NewReader(`{"email":"quota-handler@example.com","type":"register","image_id":"img1","verify_code":"1234"}`))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		handler(rec, req)
