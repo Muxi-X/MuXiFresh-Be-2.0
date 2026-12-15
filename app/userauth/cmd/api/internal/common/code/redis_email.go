@@ -1,5 +1,10 @@
 package code
 
+import (
+	"context"
+	"errors"
+)
+
 const (
 	// 写入新码时同时清除旧的「已消费标记」：标记存在即代表这一代的码被用过，
 	// 新一代码写入后旧标记必须失效。
@@ -51,6 +56,25 @@ return 0`
 
 	// 已消费标记的 key 前缀，放在码 key 命名空间之外，避免邮箱中含后缀时撞 key。
 	usedCodeKeyPrefix = "used:"
+
+	reserveSendCodeQuotaScript = `
+local current = tonumber(redis.call('get', KEYS[1]) or '0')
+local limit = tonumber(ARGV[1])
+if current >= limit then
+	return 0
+end
+current = redis.call('incr', KEYS[1])
+if current == 1 then
+	redis.call('expire', KEYS[1], ARGV[2])
+end
+return 1`
+
+	releaseSendCodeQuotaScript = `
+local current = tonumber(redis.call('get', KEYS[1]) or '0')
+if current > 0 then
+	redis.call('decr', KEYS[1])
+end
+return 1`
 )
 
 func emailCodeTTL() int {
@@ -96,4 +120,28 @@ func VerifyEmailCode(prefix string, key string, value string) bool {
 	}
 	result, ok := matched.(int64)
 	return ok && result == 1
+}
+
+// TakeSendCodeQuota 原子预占按邮箱统计的实际发码配额；需在校验通过后调用。
+// 返回失败方可在业务失败（写码/入队）时调用 ReleaseSendCodeQuota 归还名额。
+func TakeSendCodeQuota(ctx context.Context, email string) (bool, error) {
+	if redisClient == nil {
+		return false, errors.New("send code quota redis not initialized")
+	}
+	reserved, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript,
+		[]string{SendCodeQuotaPrefix + email}, SendCodeQuota, SendCodeQuotaPeriod)
+	if err != nil {
+		return false, err
+	}
+	result, ok := reserved.(int64)
+	return ok && result == 1, nil
+}
+
+// ReleaseSendCodeQuota 归还一次已预占的发码配额，仅用于已扣减但发码失败的回滚路径。
+func ReleaseSendCodeQuota(ctx context.Context, email string) error {
+	if redisClient == nil {
+		return errors.New("send code quota redis not initialized")
+	}
+	_, err := redisClient.EvalCtx(ctx, releaseSendCodeQuotaScript, []string{SendCodeQuotaPrefix + email})
+	return err
 }

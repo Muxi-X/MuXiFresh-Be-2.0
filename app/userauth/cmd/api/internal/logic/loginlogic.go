@@ -28,7 +28,6 @@ func NewLoginLogic(ctx context.Context, svcCtx *svc.ServiceContext) *LoginLogic 
 }
 
 func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err error) {
-
 	loginResp, err := l.svcCtx.AccountCenterClient.Login(l.ctx, &accountcenterclient.LoginVerifyReq{
 		Email:    req.UserName,
 		Password: req.Password,

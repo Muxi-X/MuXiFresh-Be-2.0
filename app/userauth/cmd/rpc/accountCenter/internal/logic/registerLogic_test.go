@@ -3,6 +3,7 @@ package logic
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/internal/config"
@@ -117,6 +118,78 @@ func TestRegister_UserAuthFailDeleteFail(t *testing.T) {
 	}
 	if !deleteCalled {
 		t.Fatal("rollback delete should have been attempted")
+	}
+}
+
+func TestRegister_HashFailureLeavesNoUserInfo(t *testing.T) {
+	// 密码超过 bcrypt 上限时必须在首次写库前失败，不能留下只有 userinfo 的孤儿账号。
+	inserted := 0
+	deleted := 0
+	svcCtx := &svc.ServiceContext{
+		Config: config.Config{},
+		UserInfoClient: &fakeRegisterUserInfoModel{
+			insertFn: func(ctx context.Context, data *model.UserInfo) error {
+				inserted++
+				data.ID = primitive.NewObjectID()
+				return nil
+			},
+			deleteFn: func(ctx context.Context, id string) (int64, error) {
+				deleted++
+				return 1, nil
+			},
+		},
+		UserAuthClient: &fakeRegisterUserAuthModel{
+			insertFn: func(ctx context.Context, data *model.UserAuth) error {
+				t.Fatal("userauth insert must not be reached")
+				return nil
+			},
+		},
+	}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+
+	if _, err := l.Register(&pb.RegisterDataReq{Email: "long@example.com", Password: strings.Repeat("a", 73)}); err == nil {
+		t.Fatal("expected password hash failure")
+	}
+	if inserted != 0 || deleted != 0 {
+		t.Fatalf("hash failure must not touch storage, inserted=%d deleted=%d", inserted, deleted)
+	}
+}
+
+func TestRegister_RollbackUsesIndependentContext(t *testing.T) {
+	// 请求上下文已取消时，补偿删除仍需使用独立超时上下文执行。
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var deleteCtxErr error
+	var deletedID string
+	userInfoClient := &fakeRegisterUserInfoModel{
+		insertFn: func(ctx context.Context, data *model.UserInfo) error {
+			data.ID = primitive.NewObjectID()
+			return nil
+		},
+		deleteFn: func(ctx context.Context, id string) (int64, error) {
+			deleteCtxErr = ctx.Err()
+			deletedID = id
+			return 1, nil
+		},
+	}
+	authErr := errors.New("mongo down")
+	svcCtx := &svc.ServiceContext{
+		Config:         config.Config{},
+		UserInfoClient: userInfoClient,
+		UserAuthClient: &fakeRegisterUserAuthModel{
+			insertFn: func(ctx context.Context, data *model.UserAuth) error { return authErr },
+		},
+	}
+	l := NewRegisterLogic(ctx, svcCtx)
+
+	if _, err := l.Register(&pb.RegisterDataReq{Email: "cancel@example.com", Password: "p"}); err != authErr {
+		t.Fatalf("expected auth error, got %v", err)
+	}
+	if deleteCtxErr != nil {
+		t.Fatalf("rollback context must not be canceled: %v", deleteCtxErr)
+	}
+	if deletedID == "" {
+		t.Fatal("rollback should attempt deletion")
 	}
 }
 

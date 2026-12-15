@@ -1,46 +1,115 @@
 package tool
 
 import (
-	"fmt"
-	"github.com/anaskhan96/soup"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/anaskhan96/soup"
+)
+
+const (
+	ccnuCASBaseURL  = "https://account.ccnu.edu.cn"
+	ccnuServiceURL  = "https://one.ccnu.edu.cn/cas/login_portal"
+	ccnuCASLoginDir = "/cas/login"
 )
 
 func CCNULogin(studentID string, password string) bool {
-	htmlBody, err := soup.Get("https://account.ccnu.edu.cn/cas/login?service=http%3A%2F%2Fone.ccnu.edu.cn%2Fcas%2Flogin_portal")
+	return ccnuLoginWithBase(ccnuCASBaseURL, studentID, password)
+}
+
+// ccnuLoginWithBase 抽出实际请求逻辑供测试注入本地 CAS 服务地址。
+func ccnuLoginWithBase(baseURL, studentID, password string) bool {
+	jar, err := cookiejar.New(&cookiejar.Options{})
 	if err != nil {
 		return false
 	}
-	js, st, ok := parseCasLogin(htmlBody)
-	if !ok {
-		return false
-	}
-	jar, _ := cookiejar.New(&cookiejar.Options{})
-
 	client := &http.Client{
 		Jar:     jar,
 		Timeout: 5 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// 登录页 GET 允许跟随重定向；POST 登录成功会 302 到 service 并携带
+			// ticket，保留 302 响应便于判定而不是自动跟到业务页。
+			if len(via) > 0 && via[0].Method == http.MethodPost {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
 	}
 
-	url := fmt.Sprintf("https://account.ccnu.edu.cn/cas/login;jsessionid=%v?service=http", js) + "%3A%2F%2Fone.ccnu.edu.cn%2Fcas%2Flogin_portal"
-	text := fmt.Sprintf("username=%v&password=%v&lt=%v&execution=e1s1&_eventId=submit&submit=", studentID, password, st) + "%E7%99%BB%E5%BD%95"
-	body := strings.NewReader(text)
-	req, _ := http.NewRequest("POST", url, body)
-	req.Header.Set("Cookie", "JSESSIONID="+js)
-	req.Header.Set("Host", "account.ccnu.edu.cn")
-	req.Header.Set("Origin", "https://account.ccnu.edu.cn")
-	req.Header.Set("Referer", "https://account.ccnu.edu.cn/cas/login?service=http%3A%2F%2Fone.ccnu.edu.cn%2Fcas%2Flogin_portal")
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
+	loginPageURL := baseURL + ccnuCASLoginDir + "?" + url.Values{"service": {ccnuServiceURL}}.Encode()
+	resp, err := client.Get(loginPageURL)
 	if err != nil {
 		return false
 	}
+	defer resp.Body.Close()
+	htmlBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return false
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	js, st, ok := parseCasLogin(string(htmlBody))
+	if !ok {
+		return false
+	}
 
-	return len(resp.Cookies()) != 0
+	postURL := baseURL + ccnuCASLoginDir + ";jsessionid=" + url.PathEscape(js) +
+		"?" + url.Values{"service": {ccnuServiceURL}}.Encode()
+	form := url.Values{
+		"username":  {studentID},
+		"password":  {password},
+		"lt":        {st},
+		"execution": {"e1s1"},
+		"_eventId":  {"submit"},
+		"submit":    {"登录"},
+	}
+	req, err := http.NewRequest(http.MethodPost, postURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Referer", loginPageURL)
+
+	resp, err = client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	// 丢弃响应体避免连接泄漏，同时保留状态码与 Location 做判定。
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return isCasLoginSuccess(resp, postURL)
+}
+
+// isCasLoginSuccess 通过 302 跳转目标是否携带 service 票据判定登录成功，
+// 避免失败页仅带 cookie 时被误判。
+func isCasLoginSuccess(resp *http.Response, requestURL string) bool {
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return false
+	}
+	location := resp.Header.Get("Location")
+	if location == "" {
+		return false
+	}
+	base, err := url.Parse(requestURL)
+	if err != nil {
+		return false
+	}
+	target, err := url.Parse(location)
+	if err != nil {
+		return false
+	}
+	target = base.ResolveReference(target)
+	if target.Hostname() != "one.ccnu.edu.cn" {
+		return false
+	}
+	return target.Query().Get("ticket") != ""
 }
 
 // jsessionidPattern 从 script src 中提取 jsessionid 值：大小写不敏感，

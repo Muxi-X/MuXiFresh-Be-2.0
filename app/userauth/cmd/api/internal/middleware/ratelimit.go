@@ -20,7 +20,7 @@ type rule struct {
 
 // 认证与发码接口按 IP 做请求保护；窗口与配额为保守默认值，防止邮箱轰炸、
 // 在线撞库以及把 ccnuLogin 当成学校 CAS 的密码验证 oracle。
-// 本中间件只做 IP 请求保护；#95 会在业务层额外按邮箱统计实际发送配额。
+// 本中间件只做 IP 请求保护；发码接口的实际发送配额由业务层按邮箱统计。
 var defaultRules = map[string]rule{
 	"/api/v2/auth/login":                  {period: 60, quota: 10},
 	"/api/v2/auth/register":               {period: 60, quota: 5},

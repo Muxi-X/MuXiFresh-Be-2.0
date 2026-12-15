@@ -21,6 +21,8 @@ type fakeAccountCenter struct {
 	setEmailErr error
 	registered  int
 	setEmail    int
+	loginCalled int
+	loginID     string
 }
 
 func (f *fakeAccountCenter) Register(context.Context, *accountcenterclient.RegisterDataReq, ...grpc.CallOption) (*accountcenterclient.RegisterDataResp, error) {
@@ -32,7 +34,12 @@ func (f *fakeAccountCenter) Register(context.Context, *accountcenterclient.Regis
 }
 
 func (f *fakeAccountCenter) Login(context.Context, *accountcenterclient.LoginVerifyReq, ...grpc.CallOption) (*accountcenterclient.LoginVerifyResp, error) {
-	return &accountcenterclient.LoginVerifyResp{}, nil
+	f.loginCalled++
+	id := f.loginID
+	if id == "" {
+		id = "507f1f77bcf86cd799439011"
+	}
+	return &accountcenterclient.LoginVerifyResp{ID: id}, nil
 }
 
 func (f *fakeAccountCenter) SetPassword(context.Context, *accountcenterclient.SetPasswordReq, ...grpc.CallOption) (*accountcenterclient.SetPasswordResp, error) {
