@@ -11,6 +11,7 @@ func init() {
 	message[TOKEN_GENERATE_ERROR] = "生成token失败"
 	message[DB_ERROR] = "数据库繁忙,请稍后再试"
 	message[DB_UPDATE_AFFECTED_ZERO_ERROR] = "更新数据影响行数为0"
+	message[TOO_MANY_REQUESTS_ERROR] = "请求过于频繁，请稍后重试"
 	message[EMAIL_REGISTERED_ERROR] = "用户邮箱已经被注册"
 }
 

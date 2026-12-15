@@ -44,6 +44,7 @@ func disableSensitiveRPCLogging() {
 		pb.AccountCenterClient_SetPassword_FullMethodName,
 		pb.AccountCenterClient_CcnuLogin_FullMethodName,
 		pb.AccountCenterClient_SetStudentID_FullMethodName,
+		pb.AccountCenterClient_SetEmail_FullMethodName,
 	} {
 		zrpc.DontLogClientContentForMethod(method)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/zeromicro/go-zero/core/limit"
@@ -19,7 +20,7 @@ type rule struct {
 
 // 认证与发码接口按 IP 做请求保护；窗口与配额为保守默认值，防止邮箱轰炸、
 // 在线撞库以及把 ccnuLogin 当成学校 CAS 的密码验证 oracle。
-// 发码接口只限制请求频率（共享出口按峰值留量），实际发送配额在业务校验后按邮箱单独计数。
+// 本中间件只做 IP 请求保护；发码接口的实际发送配额由业务层按邮箱统计。
 var defaultRules = map[string]rule{
 	"/api/v2/auth/login":                  {period: 60, quota: 10},
 	"/api/v2/auth/register":               {period: 60, quota: 5},
@@ -48,7 +49,9 @@ func NewRateLimiter(redisClient *redis.Redis) *RateLimiter {
 
 func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		limiter, ok := rl.limiters[r.URL.Path]
+		// 路由会 path.Clean，限速查表必须用同一路径，避免尾斜线/双斜线/.. 绕过规则。
+		cleanPath := path.Clean(r.URL.Path)
+		limiter, ok := rl.limiters[cleanPath]
 		if !ok {
 			next(w, r)
 			return
@@ -56,12 +59,12 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 		state, err := limiter.TakeCtx(r.Context(), ClientIP(r))
 		if err != nil {
 			// Redis 不可用时 fail closed，避免限速失效期间被批量爆破。
-			logx.WithContext(r.Context()).Errorf("rate limit check failed for %s: %v", r.URL.Path, err)
-			writeTooManyRequests(w, r.URL.Path)
+			logx.WithContext(r.Context()).Errorf("rate limit check failed for %s: %v", cleanPath, err)
+			writeTooManyRequests(w, cleanPath)
 			return
 		}
 		if state == limit.OverQuota || state == limit.Unknown {
-			writeTooManyRequests(w, r.URL.Path)
+			writeTooManyRequests(w, cleanPath)
 			return
 		}
 		next(w, r)
@@ -79,7 +82,7 @@ func ClientIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !(ip.IsLoopback() || ip.IsPrivate()) {
+	if ip == nil || !isInternalIP(ip) {
 		return host
 	}
 	xff := r.Header.Get("X-Forwarded-For")
@@ -87,23 +90,32 @@ func ClientIP(r *http.Request) string {
 		return host
 	}
 	parts := strings.Split(xff, ",")
-	var leftmost string
-	for i := len(parts) - 1; i >= 0; i-- {
-		candidate := strings.TrimSpace(parts[i])
-		if candidate == "" {
-			continue
-		}
-		leftmost = candidate
-		parsed := net.ParseIP(candidate)
-		if parsed != nil && (parsed.IsLoopback() || parsed.IsPrivate()) {
-			continue
-		}
-		return candidate
+	// 生产链路为 Caddy -> gateway -> userauth，gateway 会在 XFF 末尾追加一跳
+	// 内网代理地址。只剥离这一跳并取右侧第一个合法地址，避免全内网链回退到
+	// 最左侧被伪造值；非法片段不参与计算。
+	last := strings.TrimSpace(parts[len(parts)-1])
+	lastIP := net.ParseIP(last)
+	if lastIP == nil || !isInternalIP(lastIP) {
+		return host
 	}
-	if leftmost != "" {
-		return leftmost
+	for i := len(parts) - 2; i >= 0; i-- {
+		candidate := strings.TrimSpace(parts[i])
+		parsed := net.ParseIP(candidate)
+		if parsed == nil {
+			continue
+		}
+		return parsed.String()
 	}
 	return host
+}
+
+func isInternalIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	// CGNAT 100.64.0.0/10 也可能出现在校园/运营商内网链路上。
+	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
+	return cgnat.Contains(ip)
 }
 
 func writeTooManyRequests(w http.ResponseWriter, path string) {

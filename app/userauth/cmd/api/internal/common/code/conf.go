@@ -4,7 +4,6 @@ import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
 	"github.com/jinzhu/copier"
-	"github.com/zeromicro/go-zero/core/limit"
 )
 
 // EmailCodeExpired 邮箱验证码过期时间
@@ -32,12 +31,9 @@ const (
 	SendCodeQuotaPrefix = "sendquota:userauth:email:"
 )
 
-var sendCodeQuotaLimiter *limit.PeriodLimit
-
 func Load(c config.Config, ctx *svc.ServiceContext) {
 	copier.Copy(&conf, c.CaptchaConf)
 	redisClient = ctx.RedisClient
-	sendCodeQuotaLimiter = limit.NewPeriodLimit(SendCodeQuotaPeriod, SendCodeQuota, redisClient, SendCodeQuotaPrefix)
 	EmailCodeExpired = c.EmailCodeExpired
 	if EmailCodeExpired <= 0 {
 		// 缺失时验证码会永不过期（或不合法），必须 fail fast。
