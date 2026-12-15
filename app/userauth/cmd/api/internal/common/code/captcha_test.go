@@ -73,3 +73,17 @@ func TestRedisCaptchaStoreVerifyConcurrentlyConsumedOnce(t *testing.T) {
 		t.Fatalf("expected exactly one successful verification, got %d", passes)
 	}
 }
+
+func TestRedisCaptchaVerifyWithErrorDistinguishesRedisFailure(t *testing.T) {
+	server := miniredis.RunT(t)
+	store := &RedisStore{
+		RedisClient: redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}),
+		KeyPrefix:   "fresh:captcha:",
+	}
+	server.Close()
+
+	matched, err := store.verifyWithError("img3", "1234", true)
+	if err == nil || matched {
+		t.Fatalf("redis failure must return error, matched=%v err=%v", matched, err)
+	}
+}

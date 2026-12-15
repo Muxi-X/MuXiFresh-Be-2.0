@@ -49,8 +49,8 @@ type VerifyTokenResp struct {
 type SendEmailCodeReq struct {
 	Email      string `json:"email"`
 	Type       string `json:"type,options=[register,set_password,set_email]"`
-	ImageID    string `json:"image_id,optional"`
-	VerifyCode string `json:"verify_code,optional"`
+	ImageID    string `json:"image_id"`
+	VerifyCode string `json:"verify_code"`
 }
 
 type SendEmailCodeResp struct {
@@ -63,8 +63,8 @@ type GetCaptchaResp struct {
 }
 
 type VerifyCaptchaReq struct {
-	ImageID    string `json:"image_id,optional"`
-	VerifyCode string `json:"verify_code,optional"`
+	ImageID    string `json:"image_id"`
+	VerifyCode string `json:"verify_code"`
 }
 
 type VerifyCaptchaResp struct {

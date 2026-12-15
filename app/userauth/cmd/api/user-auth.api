@@ -54,8 +54,8 @@ type VerifyTokenResp {
 type SendEmailCodeReq {
 	Email      string `json:"email"`
 	Type       string `json:"type,options=[register,set_password,set_email]"`
-	ImageID    string `json:"image_id,optional"`
-	VerifyCode string `json:"verify_code,optional"`
+	ImageID    string `json:"image_id"`
+	VerifyCode string `json:"verify_code"`
 }
 type SendEmailCodeResp {
 	Flag bool `json:"flag"`
@@ -67,8 +67,8 @@ type GetCaptchaResp {
 }
 //进行验证人机
 type VerifyCaptchaReq {
-	ImageID    string `json:"image_id,optional"`
-	VerifyCode string `json:"verify_code,optional"`
+	ImageID    string `json:"image_id"`
+	VerifyCode string `json:"verify_code"`
 }
 
 type VerifyCaptchaResp {
