@@ -1,0 +1,104 @@
+package middleware
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/zeromicro/go-zero/core/stores/redis"
+)
+
+func newTestLimiter(t *testing.T) *RateLimiter {
+	t.Helper()
+	server := miniredis.RunT(t)
+	return NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+}
+
+func TestRateLimiterBlocksOverQuotaPerIP(t *testing.T) {
+	rl := newTestLimiter(t)
+	nextCalls := 0
+	handler := rl.Handle(func(w http.ResponseWriter, r *http.Request) {
+		nextCalls++
+		w.WriteHeader(http.StatusOK)
+	})
+
+	send := func(path, ip string) int {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.RemoteAddr = "10.0.0.2:4321"
+		req.Header.Set("X-Forwarded-For", "203.0.113.9, "+ip)
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec.Code
+	}
+
+	// register: 60 秒 5 次，第 6 次应被拒绝。
+	for i := 0; i < 5; i++ {
+		if code := send("/api/v2/auth/register", "198.51.100.1"); code != http.StatusOK {
+			t.Fatalf("request %d: expected 200, got %d", i+1, code)
+		}
+	}
+	if code := send("/api/v2/auth/register", "198.51.100.1"); code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after quota, got %d", code)
+	}
+	if nextCalls != 5 {
+		t.Fatalf("downstream handler should run 5 times, got %d", nextCalls)
+	}
+
+	// 另一客户端 IP 不受影响。
+	if code := send("/api/v2/auth/register", "198.51.100.2"); code != http.StatusOK {
+		t.Fatalf("different IP should not be limited, got %d", code)
+	}
+}
+
+func TestRateLimiterSkipsUnlistedPath(t *testing.T) {
+	rl := newTestLimiter(t)
+	handler := rl.Handle(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/auth/get-qntoken", nil)
+	req.RemoteAddr = "198.51.100.3:1234"
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected unlisted path to pass, got %d", rec.Code)
+	}
+}
+
+func TestRateLimiterIgnoresUntrustedXFF(t *testing.T) {
+	rl := newTestLimiter(t)
+	handler := rl.Handle(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// 直连对端是公网地址时，不应采信客户端伪造的 X-Forwarded-For。
+	for i := 0; i < 5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/register", nil)
+		req.RemoteAddr = "203.0.113.50:1234"
+		req.Header.Set("X-Forwarded-For", "198.51.100."+strconv.Itoa(i+1))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d: expected 200, got %d", i+1, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/register", nil)
+	req.RemoteAddr = "203.0.113.50:1234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.99")
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when spoofing XFF from public peer, got %d", rec.Code)
+	}
+}
+
+func TestClientIPSkipsPrivateProxyHops(t *testing.T) {
+	// Caddy 写入真实客户端 IP 后，gateway 追加 Caddy 容器内网地址。
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
+	req.RemoteAddr = "172.18.0.3:4567"
+	req.Header.Set("X-Forwarded-For", "203.0.113.7, 172.18.0.2")
+	if got := ClientIP(req); got != "203.0.113.7" {
+		t.Fatalf("expected client IP from Caddy chain, got %q", got)
+	}
+}
