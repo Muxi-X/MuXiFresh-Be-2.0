@@ -72,10 +72,10 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // ClientIP 解析真实客户端 IP。生产链路为 Caddy -> gateway -> userauth：
-// Caddy 写入客户端 IP，gateway 的 ReverseProxy 又会追加一跳内网代理地址，
-// 因此不能简单取最右侧（会得到 Caddy 容器 IP，所有用户共享同一个桶）。
-// 只有在直连对端是内网/本机代理时才采信 XFF，并从右向左跳过内网代理跳，
-// 取第一个非内网地址；若全为内网则回退最左侧。没有可信代理头时用 RemoteAddr。
+// Caddy 写入客户端 IP，gateway 的 ReverseProxy 又会追加一跳内网代理地址。
+// 仅在直连对端是内网/本机代理时采信 XFF：只剥离末尾一跳内网代理地址，
+// 从右向左取第一个合法地址（允许为内网客户端）；非法片段跳过，
+// 无可用地址时回落 RemoteAddr。
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || host == "" {
