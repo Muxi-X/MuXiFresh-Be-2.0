@@ -45,9 +45,13 @@ func (l *RegisterLogic) Register(in *pb.RegisterDataReq) (*pb.RegisterDataResp, 
 		}
 		return nil, err
 	}
+	hashedPassword, err := tool.HashPassword(in.Password)
+	if err != nil {
+		return nil, err
+	}
 	if err := l.svcCtx.UserAuthClient.Insert(l.ctx, &model.UserAuth{
 		Email:      email,
-		Password:   in.Password,
+		Password:   hashedPassword,
 		UserInfoID: userInfo.ID,
 		UpdateAt:   time.Now(),
 		CreateAt:   time.Now(),
