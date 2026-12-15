@@ -14,6 +14,9 @@ import (
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
+// ccnuLogin 可在测试中替换，避免用例走真实 CAS 网络。
+var ccnuLogin = tool.CCNULogin
+
 type SetStudentIDLogic struct {
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
@@ -30,13 +33,17 @@ func NewSetStudentIDLogic(ctx context.Context, svcCtx *svc.ServiceContext) *SetS
 
 func (l *SetStudentIDLogic) SetStudentID(in *pb.SetStudentIDReq) (*pb.SetStudentIDResp, error) {
 
-	//是否绑定
+	// 学号已绑定则拒绝；查询失败（非"不存在"）必须 fail closed，
+	// 否则数据库抖动时会把已绑定学号当成未绑定并覆盖他人账号。
 	_, err := l.svcCtx.UserInfoClient.FindByStudentID(l.ctx, in.StudentID)
 	if err == nil {
 		return nil, errors.New("the student_id  already bind")
 	}
+	if !errors.Is(err, model.ErrNotFound) {
+		return nil, err
+	}
 	//一站式登录
-	if !tool.CCNULogin(in.StudentID, in.Password) {
+	if !ccnuLogin(in.StudentID, in.Password) {
 		return nil, errors.New("student_id or password is wrong")
 	}
 	//存userinfo
