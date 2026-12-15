@@ -39,6 +39,10 @@ func HashPassword(password string) (string, error) {
 // 无盐 MD5 升级为 bcrypt。存量值仅在登录成功时透明升级，避免强制重置。
 func VerifyPassword(stored, password string) (match bool, needsUpgrade bool, err error) {
 	if isBcryptHash(stored) {
+		// bcrypt 只使用前 72 字节；先拒绝超长输入，避免 72 字节密码被任意后缀匹配。
+		if PasswordTooLong(password) {
+			return false, false, nil
+		}
 		if err := bcrypt.CompareHashAndPassword([]byte(stored), []byte(password)); err != nil {
 			// 错密码与损坏的哈希都按认证失败处理，避免把内部错误暴露成 500。
 			return false, false, nil
