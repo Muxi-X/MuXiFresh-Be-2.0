@@ -46,13 +46,7 @@ func (c *Captcha) GenerateCaptcha() (id string, b64s string, err error) {
 	return c.Base64Captcha.Generate()
 }
 
-// VerifyCaptcha 验证验证码是否正确
+// VerifyCaptcha 验证验证码是否正确，验证通过即消费（一次性）。
 func (c *Captcha) VerifyCaptcha(id string, answer string) (match bool) {
-	// ⽅便本地和 API ⾃动测试
-	//if !app.IsProduction() && id == config.GetString("captcha.testing_key") {
-	//	return true
-	//}
-	// 第三个参数是验证后是否删除，我们选择 false
-	// 这样⽅便⽤户多次提交，防⽌表单提交错误需要多次输⼊图⽚验证码
-	return c.Base64Captcha.Verify(id, answer, false)
+	return c.Base64Captcha.Store.Verify(id, answer, true)
 }
