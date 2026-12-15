@@ -19,16 +19,7 @@ type ServiceContext struct {
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
-	// 认证 RPC 请求包含密码、学号等敏感字段，禁止 go-zero 在失败/慢调用日志中记录请求与响应体。
-	for _, method := range []string{
-		pb.AccountCenterClient_Register_FullMethodName,
-		pb.AccountCenterClient_Login_FullMethodName,
-		pb.AccountCenterClient_SetPassword_FullMethodName,
-		pb.AccountCenterClient_CcnuLogin_FullMethodName,
-		pb.AccountCenterClient_SetStudentID_FullMethodName,
-	} {
-		zrpc.DontLogClientContentForMethod(method)
-	}
+	disableSensitiveRPCLogging()
 	clientInterceptor, err := rpcauth.UnaryClientInterceptor(c.Infra.RpcAuth.Token)
 	if err != nil {
 		panic(err)
@@ -42,5 +33,18 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Mailer:              mailer.New(),
 		RedisClient:         redis.MustNewRedis(c.Infra.Redis),
 		AccountCenterClient: accountcenterclient.NewAccountCenterClient(zrpc.MustNewClient(c.AccountCenterConf, rpcOpts...)),
+	}
+}
+
+// disableSensitiveRPCLogging 禁止 go-zero 在失败/慢调用日志中记录认证请求与响应体。
+func disableSensitiveRPCLogging() {
+	for _, method := range []string{
+		pb.AccountCenterClient_Register_FullMethodName,
+		pb.AccountCenterClient_Login_FullMethodName,
+		pb.AccountCenterClient_SetPassword_FullMethodName,
+		pb.AccountCenterClient_CcnuLogin_FullMethodName,
+		pb.AccountCenterClient_SetStudentID_FullMethodName,
+	} {
+		zrpc.DontLogClientContentForMethod(method)
 	}
 }
