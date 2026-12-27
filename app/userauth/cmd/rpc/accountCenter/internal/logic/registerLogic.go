@@ -118,6 +118,11 @@ func (l *RegisterLogic) resumeOrphanRegistration(email, storedPassword string) (
 		if model.IsDuplicateKey(err) {
 			return nil, false, nil
 		}
+		// 非重复键错误可能是写入已提交但响应丢失；按 userInfoID 反查确认，
+		// 命中则视为续写成功，避免用户重试时被误报已注册。
+		if auth, findErr := l.svcCtx.UserAuthClient.FindOneByUserId(ctx, existing.ID); findErr == nil && auth != nil {
+			return registerResp(existing.ID), true, nil
+		}
 		return nil, false, err
 	}
 	return registerResp(existing.ID), true, nil
