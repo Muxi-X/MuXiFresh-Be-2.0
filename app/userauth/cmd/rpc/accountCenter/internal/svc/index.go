@@ -34,6 +34,13 @@ func EnsureAccountIndexes(url, db string) error {
 			Keys:       bson.D{{Key: "email", Value: 1}},
 		},
 		{
+			Collection: "userinfo",
+			Name:       "userinfo_student_id_unique",
+			Unique:     true,
+			Sparse:     true,
+			Keys:       bson.D{{Key: "student_id", Value: 1}},
+		},
+		{
 			Collection: "userauth",
 			Name:       "userauth_email_unique",
 			Unique:     true,

@@ -27,6 +27,11 @@ func (s *AccountCenterClientServer) Register(ctx context.Context, in *pb.Registe
 	return l.Register(in)
 }
 
+func (s *AccountCenterClientServer) RegisterV2(ctx context.Context, in *pb.RegisterDataReq) (*pb.RegisterDataResp, error) {
+	l := logic.NewRegisterLogic(ctx, s.svcCtx)
+	return l.RegisterV2(in)
+}
+
 func (s *AccountCenterClientServer) Login(ctx context.Context, in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error) {
 	l := logic.NewLoginLogic(ctx, s.svcCtx)
 	return l.Login(in)
@@ -40,6 +45,11 @@ func (s *AccountCenterClientServer) LoginV2(ctx context.Context, in *pb.LoginVer
 func (s *AccountCenterClientServer) SetPassword(ctx context.Context, in *pb.SetPasswordReq) (*pb.SetPasswordResp, error) {
 	l := logic.NewSetPasswordLogic(ctx, s.svcCtx)
 	return l.SetPassword(in)
+}
+
+func (s *AccountCenterClientServer) SetPasswordV2(ctx context.Context, in *pb.SetPasswordReq) (*pb.SetPasswordResp, error) {
+	l := logic.NewSetPasswordLogic(ctx, s.svcCtx)
+	return l.SetPasswordV2(in)
 }
 
 func (s *AccountCenterClientServer) CcnuLogin(ctx context.Context, in *pb.CcnuLoginReq) (*pb.CcnuLoginResp, error) {

@@ -112,8 +112,11 @@ func TestAllSensitiveRPCMethodsSuppressContent(t *testing.T) {
 
 	ctx := context.Background()
 	_, _ = client.Register(ctx, &accountcenterclient.RegisterDataReq{Email: "user@example.com", Password: marker})
+	_, _ = client.RegisterV2(ctx, &accountcenterclient.RegisterDataReq{Email: "user@example.com", Password: marker})
 	_, _ = client.Login(ctx, &accountcenterclient.LoginVerifyReq{Email: "user@example.com", Password: marker})
+	_, _ = client.LoginV2(ctx, &accountcenterclient.LoginVerifyReq{Email: "user@example.com", Password: marker})
 	_, _ = client.SetPassword(ctx, &accountcenterclient.SetPasswordReq{Email: "user@example.com", Password: marker})
+	_, _ = client.SetPasswordV2(ctx, &accountcenterclient.SetPasswordReq{Email: "user@example.com", Password: marker})
 	_, _ = client.CcnuLogin(ctx, &accountcenterclient.CcnuLoginReq{StudentID: marker, Password: marker})
 	_, _ = client.SetStudentID(ctx, &accountcenterclient.SetStudentIDReq{UserId: marker, StudentID: marker, Password: marker})
 	_, _ = client.SetEmail(ctx, &accountcenterclient.SetEmailReq{Email: marker, UserId: marker})

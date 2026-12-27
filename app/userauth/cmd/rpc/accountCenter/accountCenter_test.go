@@ -26,6 +26,14 @@ func (f *fakeSensitiveServer) LoginV2(context.Context, *pb.LoginVerifyReq) (*pb.
 	return nil, errors.New("login failed")
 }
 
+func (f *fakeSensitiveServer) RegisterV2(context.Context, *pb.RegisterDataReq) (*pb.RegisterDataResp, error) {
+	return nil, errors.New("register failed")
+}
+
+func (f *fakeSensitiveServer) SetPasswordV2(context.Context, *pb.SetPasswordReq) (*pb.SetPasswordResp, error) {
+	return nil, errors.New("set password failed")
+}
+
 func freeTCPAddr(t *testing.T) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -82,11 +90,15 @@ func TestServerStatLogOmitsSensitiveContent(t *testing.T) {
 	const marker = "super-secret-server-marker"
 	client := pb.NewAccountCenterClientClient(conn)
 	_, _ = client.LoginV2(ctx, &pb.LoginVerifyReq{Email: "user@example.com", Password: marker})
+	_, _ = client.RegisterV2(ctx, &pb.RegisterDataReq{Email: "user@example.com", Password: marker})
+	_, _ = client.SetPasswordV2(ctx, &pb.SetPasswordReq{Email: "user@example.com", Password: marker})
 	logs := buf.String()
 	if strings.Contains(logs, marker) {
 		t.Fatalf("server stat log leaked password: %s", logs)
 	}
-	if !strings.Contains(logs, "LoginV2") {
-		t.Fatalf("expected server log to keep method name, got: %s", logs)
+	for _, method := range []string{"LoginV2", "RegisterV2", "SetPasswordV2"} {
+		if !strings.Contains(logs, method) {
+			t.Fatalf("expected server log to keep method name %s, got: %s", method, logs)
+		}
 	}
 }

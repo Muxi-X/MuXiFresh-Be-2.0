@@ -32,7 +32,7 @@ func (l *SetPasswordLogic) SetPassword(req *types.SetPasswordReq) (resp *types.S
 	if tool.PasswordTooLong(req.Password) {
 		return nil, xerr.NewErrCodeMsg(xerr.REUQEST_PARAM_ERROR, "密码长度不能超过72字节")
 	}
-	setPasswordResp, err := l.svcCtx.AccountCenterClient.SetPassword(l.ctx, &accountcenterclient.SetPasswordReq{
+	setPasswordResp, err := l.svcCtx.AccountCenterClient.SetPasswordV2(l.ctx, &accountcenterclient.SetPasswordReq{
 		Email:    tool.NormalizeEmail(ctxData.GetEmailFromCtx(l.ctx)),
 		Password: req.Password,
 	})

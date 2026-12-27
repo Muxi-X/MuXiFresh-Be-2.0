@@ -52,7 +52,7 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (resp *types.RegisterRe
 	}
 
 	//写入数据库
-	registerDataResp, err := l.svcCtx.AccountCenterClient.Register(l.ctx, &accountcenterclient.RegisterDataReq{
+	registerDataResp, err := l.svcCtx.AccountCenterClient.RegisterV2(l.ctx, &accountcenterclient.RegisterDataReq{
 		Email:    email,
 		Password: req.Password,
 	})

@@ -32,8 +32,13 @@ func (l *CcnuLoginLogic) CcnuLogin(in *pb.CcnuLoginReq) (*pb.CcnuLoginResp, erro
 	if err != nil {
 		return nil, errors.New("not bind to email")
 	}
-	//一站式登录
-	if !tool.CCNULogin(in.StudentID, in.Password) {
+	// 一站式登录：网络/上游异常单独返回，便于调用方与密码错误区分。
+	matched, err := tool.CCNULogin(l.ctx, in.StudentID, in.Password)
+	if err != nil {
+		l.Errorf("ccnu login for %s failed: %v", in.StudentID, err)
+		return nil, err
+	}
+	if !matched {
 		return nil, errors.New("student_id or password is wrong")
 	}
 	//返回userinfoID

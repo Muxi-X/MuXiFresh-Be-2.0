@@ -15,18 +15,29 @@ import (
 
 type fakeSetStudentIDUserInfoModel struct {
 	model.UserInfoModel
-	findErr    error
-	updateCall int
-	updateErr  error
+	findErr     error
+	updateCall  int
+	updateErr   error
+	zeroMatched bool
+	gotID       primitive.ObjectID
+	gotStudent  string
 }
 
 func (f *fakeSetStudentIDUserInfoModel) FindByStudentID(ctx context.Context, studentID string) (*model.UserInfo, error) {
 	return nil, f.findErr
 }
 
-func (f *fakeSetStudentIDUserInfoModel) Update(ctx context.Context, data *model.UserInfo) (*mongo.UpdateResult, error) {
+func (f *fakeSetStudentIDUserInfoModel) UpdateStudentIDByID(ctx context.Context, id primitive.ObjectID, studentID string) (*mongo.UpdateResult, error) {
 	f.updateCall++
-	return &mongo.UpdateResult{}, f.updateErr
+	f.gotID = id
+	f.gotStudent = studentID
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+	if f.zeroMatched {
+		return &mongo.UpdateResult{MatchedCount: 0}, nil
+	}
+	return &mongo.UpdateResult{MatchedCount: 1}, nil
 }
 
 func TestSetStudentIDFailsClosedOnLookupError(t *testing.T) {
@@ -66,14 +77,15 @@ func TestSetStudentIDRejectsBoundStudentID(t *testing.T) {
 
 func TestSetStudentIDAllowsUnboundStudentID(t *testing.T) {
 	previousLogin := ccnuLogin
-	ccnuLogin = func(studentID, password string) bool { return true }
+	ccnuLogin = func(ctx context.Context, studentID, password string) (bool, error) { return true, nil }
 	t.Cleanup(func() { ccnuLogin = previousLogin })
 
 	userInfo := &fakeSetStudentIDUserInfoModel{findErr: model.ErrNotFound}
 	l := NewSetStudentIDLogic(context.Background(), &svc.ServiceContext{UserInfoClient: userInfo})
+	uid := primitive.NewObjectID()
 
 	resp, err := l.SetStudentID(&pb.SetStudentIDReq{
-		UserId:    primitive.NewObjectID().Hex(),
+		UserId:    uid.Hex(),
 		StudentID: "20240001",
 		Password:  "secret",
 	})
@@ -82,5 +94,45 @@ func TestSetStudentIDAllowsUnboundStudentID(t *testing.T) {
 	}
 	if !resp.Flag || userInfo.updateCall != 1 {
 		t.Fatalf("expected one update and flag=true, flag=%v calls=%d", resp.Flag, userInfo.updateCall)
+	}
+	if userInfo.gotID != uid || userInfo.gotStudent != "20240001" {
+		t.Fatalf("unexpected targeted update args id=%v student=%q", userInfo.gotID, userInfo.gotStudent)
+	}
+}
+
+func TestSetStudentIDMapsDuplicateKeyToAlreadyBound(t *testing.T) {
+	previousLogin := ccnuLogin
+	ccnuLogin = func(ctx context.Context, studentID, password string) (bool, error) { return true, nil }
+	t.Cleanup(func() { ccnuLogin = previousLogin })
+
+	dupErr := mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000}}}
+	userInfo := &fakeSetStudentIDUserInfoModel{findErr: model.ErrNotFound, updateErr: dupErr}
+	l := NewSetStudentIDLogic(context.Background(), &svc.ServiceContext{UserInfoClient: userInfo})
+
+	_, err := l.SetStudentID(&pb.SetStudentIDReq{
+		UserId:    primitive.NewObjectID().Hex(),
+		StudentID: "20240001",
+		Password:  "secret",
+	})
+	if err == nil || err.Error() != "the student_id  already bind" {
+		t.Fatalf("expected already-bound error on duplicate key, got %v", err)
+	}
+}
+
+func TestSetStudentIDRejectsMissingUser(t *testing.T) {
+	previousLogin := ccnuLogin
+	ccnuLogin = func(ctx context.Context, studentID, password string) (bool, error) { return true, nil }
+	t.Cleanup(func() { ccnuLogin = previousLogin })
+
+	userInfo := &fakeSetStudentIDUserInfoModel{findErr: model.ErrNotFound, zeroMatched: true}
+	l := NewSetStudentIDLogic(context.Background(), &svc.ServiceContext{UserInfoClient: userInfo})
+
+	_, err := l.SetStudentID(&pb.SetStudentIDReq{
+		UserId:    primitive.NewObjectID().Hex(),
+		StudentID: "20240001",
+		Password:  "secret",
+	})
+	if err == nil || err.Error() != "user not found" {
+		t.Fatalf("expected user not found when matched=0, got %v", err)
 	}
 }

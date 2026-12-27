@@ -56,7 +56,7 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 		return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
 	}
 	// 实际发码配额按邮箱统计，放在参数/图形验证码校验之后，避免失败尝试消耗正常额度。
-	allowed, err := code.TakeSendCodeQuota(l.ctx, email)
+	allowed, quotaToken, err := code.TakeSendCodeQuota(l.ctx, email)
 	if err != nil {
 		l.Errorf("check send code quota for %s failed: %v", email, err)
 		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
@@ -68,7 +68,7 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	// guarantees the code can be verified, independent of email delivery.
 	randCode := tool.RandStringBytes(6)
 	if err = code.SetEmailCode(req.Type, email, randCode); err != nil {
-		l.releaseQuota(email)
+		l.releaseQuota(email, quotaToken)
 		return nil, err
 	}
 
@@ -81,7 +81,7 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 
 	if err = l.svcCtx.Mailer.Enqueue(body); err != nil {
 		l.rollback(email, req.Type, randCode)
-		l.releaseQuota(email)
+		l.releaseQuota(email, quotaToken)
 		// 队列满/已关闭是运维状态而非用户输入问题，日志记细节，
 		// 返回给前端的是稳定文案，避免把队列实现泄露成提示语。
 		l.Errorf("enqueue verification email for type %s failed: %v", req.Type, err)
@@ -101,10 +101,10 @@ func (l *SendVerificationCodeLogic) rollback(email, codeType, randCode string) {
 }
 
 // releaseQuota 归还预占的发码配额；使用独立短超时上下文，避免请求取消影响回补。
-func (l *SendVerificationCodeLogic) releaseQuota(email string) {
+func (l *SendVerificationCodeLogic) releaseQuota(email, quotaToken string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := code.ReleaseSendCodeQuota(ctx, email); err != nil {
+	if err := code.ReleaseSendCodeQuota(ctx, email, quotaToken); err != nil {
 		l.Errorf("release send code quota for %s failed: %v", email, err)
 	}
 }

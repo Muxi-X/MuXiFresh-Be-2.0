@@ -40,9 +40,11 @@ func NewServiceContext(c config.Config) *ServiceContext {
 func disableSensitiveRPCLogging() {
 	for _, method := range []string{
 		pb.AccountCenterClient_Register_FullMethodName,
+		pb.AccountCenterClient_RegisterV2_FullMethodName,
 		pb.AccountCenterClient_Login_FullMethodName,
 		pb.AccountCenterClient_LoginV2_FullMethodName,
 		pb.AccountCenterClient_SetPassword_FullMethodName,
+		pb.AccountCenterClient_SetPasswordV2_FullMethodName,
 		pb.AccountCenterClient_CcnuLogin_FullMethodName,
 		pb.AccountCenterClient_SetStudentID_FullMethodName,
 		pb.AccountCenterClient_SetEmail_FullMethodName,

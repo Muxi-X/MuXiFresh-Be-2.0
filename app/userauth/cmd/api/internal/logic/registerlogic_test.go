@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/types"
@@ -17,20 +20,39 @@ import (
 // fakeAccountCenter records calls and returns the configured error, so the
 // caller-level failure/retry behaviour can be exercised without a live RPC.
 type fakeAccountCenter struct {
-	registerErr    error
-	setEmailErr    error
-	registered     int
-	setEmail       int
-	loginCalled    int
-	loginV2Called  int
-	loginV2Err     error
-	loginID        string
-	lastLegacyPass string
-	lastPasswordV2 string
+	registerErr        error
+	registerV2Err      error
+	setEmailErr        error
+	setPasswordErr     error
+	setPasswordV2Err   error
+	registered         int
+	legacyRegistered   int
+	setEmail           int
+	loginCalled        int
+	loginV2Called      int
+	loginV2Err         error
+	loginID            string
+	lastLegacyPass     string
+	lastPasswordV2     string
+	setPasswordCalled  int
+	setPasswordV2Calls int
+	lastSetPass        string
+	lastSetPassV2      string
 }
 
 func (f *fakeAccountCenter) Register(context.Context, *accountcenterclient.RegisterDataReq, ...grpc.CallOption) (*accountcenterclient.RegisterDataResp, error) {
+	f.legacyRegistered++
+	if f.registerErr != nil {
+		return nil, f.registerErr
+	}
+	return &accountcenterclient.RegisterDataResp{ID: "507f1f77bcf86cd799439011"}, nil
+}
+
+func (f *fakeAccountCenter) RegisterV2(context.Context, *accountcenterclient.RegisterDataReq, ...grpc.CallOption) (*accountcenterclient.RegisterDataResp, error) {
 	f.registered++
+	if f.registerV2Err != nil {
+		return nil, f.registerV2Err
+	}
 	if f.registerErr != nil {
 		return nil, f.registerErr
 	}
@@ -60,8 +82,22 @@ func (f *fakeAccountCenter) LoginV2(_ context.Context, in *accountcenterclient.L
 	return f.loginResponse(), nil
 }
 
-func (f *fakeAccountCenter) SetPassword(context.Context, *accountcenterclient.SetPasswordReq, ...grpc.CallOption) (*accountcenterclient.SetPasswordResp, error) {
-	return &accountcenterclient.SetPasswordResp{}, nil
+func (f *fakeAccountCenter) SetPassword(_ context.Context, in *accountcenterclient.SetPasswordReq, _ ...grpc.CallOption) (*accountcenterclient.SetPasswordResp, error) {
+	f.setPasswordCalled++
+	f.lastSetPass = in.Password
+	if f.setPasswordErr != nil {
+		return nil, f.setPasswordErr
+	}
+	return &accountcenterclient.SetPasswordResp{Flag: true}, nil
+}
+
+func (f *fakeAccountCenter) SetPasswordV2(_ context.Context, in *accountcenterclient.SetPasswordReq, _ ...grpc.CallOption) (*accountcenterclient.SetPasswordResp, error) {
+	f.setPasswordV2Calls++
+	f.lastSetPassV2 = in.Password
+	if f.setPasswordV2Err != nil {
+		return nil, f.setPasswordV2Err
+	}
+	return &accountcenterclient.SetPasswordResp{Flag: true}, nil
 }
 
 func (f *fakeAccountCenter) CcnuLogin(context.Context, *accountcenterclient.CcnuLoginReq, ...grpc.CallOption) (*accountcenterclient.CcnuLoginResp, error) {
@@ -173,5 +209,31 @@ func TestSetEmailRestoresCodeWhenRPCFailsThenRetries(t *testing.T) {
 	}
 	if client.setEmail != 2 {
 		t.Fatalf("expected the retry to reach the RPC, got %d calls", client.setEmail)
+	}
+}
+
+func TestRegisterUsesV2AndFailsClosedOnOldRPC(t *testing.T) {
+	restores := stubRegisterSeams(t, true)
+
+	client := &fakeAccountCenter{}
+	l := NewRegisterLogic(context.Background(), registerServiceContext(client))
+	if _, err := l.Register(&types.RegisterReq{Email: "v2@example.com", Password: "pw", VerifyCode: "ABCDEF"}); err != nil {
+		t.Fatalf("register v2 failed: %v", err)
+	}
+	if client.registered != 1 || client.legacyRegistered != 0 {
+		t.Fatalf("expected RegisterV2 only, v2=%d legacy=%d", client.registered, client.legacyRegistered)
+	}
+
+	// 命中尚未升级的旧 RPC 时绝不能退回旧 Register（否则会把明文直接落库）。
+	client = &fakeAccountCenter{registerV2Err: status.Error(codes.Unimplemented, "unknown method")}
+	l = NewRegisterLogic(context.Background(), registerServiceContext(client))
+	if _, err := l.Register(&types.RegisterReq{Email: "old@example.com", Password: "pw", VerifyCode: "ABCDEF"}); err == nil {
+		t.Fatal("expected unimplemented RegisterV2 error")
+	}
+	if client.legacyRegistered != 0 {
+		t.Fatalf("must not fallback to legacy Register, got %d calls", client.legacyRegistered)
+	}
+	if len(*restores) != 1 {
+		t.Fatalf("failed register must restore verification code")
 	}
 }

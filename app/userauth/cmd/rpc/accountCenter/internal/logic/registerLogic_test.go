@@ -10,6 +10,7 @@ import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/internal/svc"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/pb"
 	"MuXiFresh-Be-2.0/app/userauth/model"
+	"MuXiFresh-Be-2.0/common/tool"
 
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -31,10 +32,26 @@ func (f *fakeRegisterUserInfoModel) Delete(ctx context.Context, id string) (int6
 type fakeRegisterUserAuthModel struct {
 	model.UserAuthModel
 	insertFn func(ctx context.Context, data *model.UserAuth) error
+	findFn   func(ctx context.Context, userInfoID primitive.ObjectID) (*model.UserAuth, error)
+	deleteFn func(ctx context.Context, id string) (int64, error)
 }
 
 func (f *fakeRegisterUserAuthModel) Insert(ctx context.Context, data *model.UserAuth) error {
 	return f.insertFn(ctx, data)
+}
+
+func (f *fakeRegisterUserAuthModel) FindOneByUserId(ctx context.Context, userInfoID primitive.ObjectID) (*model.UserAuth, error) {
+	if f.findFn != nil {
+		return f.findFn(ctx, userInfoID)
+	}
+	return nil, model.ErrNotFound
+}
+
+func (f *fakeRegisterUserAuthModel) Delete(ctx context.Context, id string) (int64, error) {
+	if f.deleteFn != nil {
+		return f.deleteFn(ctx, id)
+	}
+	return 1, nil
 }
 
 func TestRegister_RollsBackUserInfoOnUserAuthFail(t *testing.T) {
@@ -147,7 +164,7 @@ func TestRegister_HashFailureLeavesNoUserInfo(t *testing.T) {
 	}
 	l := NewRegisterLogic(context.Background(), svcCtx)
 
-	if _, err := l.Register(&pb.RegisterDataReq{Email: "long@example.com", Password: strings.Repeat("a", 73)}); err == nil {
+	if _, err := l.RegisterV2(&pb.RegisterDataReq{Email: "long@example.com", Password: strings.Repeat("a", 73)}); err == nil {
 		t.Fatal("expected password hash failure")
 	}
 	if inserted != 0 || deleted != 0 {
@@ -232,5 +249,148 @@ func TestRegister_SuccessNoRollback(t *testing.T) {
 	}
 	if resp == nil || resp.ID == "" {
 		t.Fatal("successful register should return userinfo ID")
+	}
+}
+
+func TestRegisterV2StoresBcryptHash(t *testing.T) {
+	var stored *model.UserAuth
+	svcCtx := &svc.ServiceContext{
+		Config: config.Config{},
+		UserInfoClient: &fakeRegisterUserInfoModel{
+			insertFn: func(ctx context.Context, data *model.UserInfo) error {
+				data.ID = primitive.NewObjectID()
+				return nil
+			},
+			deleteFn: func(ctx context.Context, id string) (int64, error) { return 1, nil },
+		},
+		UserAuthClient: &fakeRegisterUserAuthModel{
+			insertFn: func(ctx context.Context, data *model.UserAuth) error {
+				stored = data
+				return nil
+			},
+		},
+	}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+	if _, err := l.RegisterV2(&pb.RegisterDataReq{Email: "v2@example.com", Password: "plain-pass"}); err != nil {
+		t.Fatalf("register v2 failed: %v", err)
+	}
+	if stored == nil {
+		t.Fatal("expected userauth insert")
+	}
+	match, needsUpgrade, err := tool.VerifyPassword(stored.Password, "plain-pass")
+	if err != nil || !match || needsUpgrade {
+		t.Fatalf("expected stored bcrypt hash, got match=%v upgrade=%v err=%v", match, needsUpgrade, err)
+	}
+}
+
+func TestLegacyRegisterStoresProvidedDigestUnchanged(t *testing.T) {
+	var stored *model.UserAuth
+	const digest = "5f4dcc3b5aa765d61d8327deb882cf99"
+	svcCtx := &svc.ServiceContext{
+		Config: config.Config{},
+		UserInfoClient: &fakeRegisterUserInfoModel{
+			insertFn: func(ctx context.Context, data *model.UserInfo) error {
+				data.ID = primitive.NewObjectID()
+				return nil
+			},
+			deleteFn: func(ctx context.Context, id string) (int64, error) { return 1, nil },
+		},
+		UserAuthClient: &fakeRegisterUserAuthModel{
+			insertFn: func(ctx context.Context, data *model.UserAuth) error {
+				stored = data
+				return nil
+			},
+		},
+	}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+	if _, err := l.Register(&pb.RegisterDataReq{Email: "legacy@example.com", Password: digest}); err != nil {
+		t.Fatalf("legacy register failed: %v", err)
+	}
+	if stored == nil || stored.Password != digest {
+		t.Fatalf("legacy register must store provided digest unchanged, got %v", stored)
+	}
+}
+
+func TestRegisterV2CompensatesCommittedUserAuthOnUncertainError(t *testing.T) {
+	authErr := errors.New("connection reset")
+	authID := primitive.NewObjectID()
+	var userInfoID primitive.ObjectID
+	var order []string
+	userInfoClient := &fakeRegisterUserInfoModel{
+		insertFn: func(ctx context.Context, data *model.UserInfo) error {
+			data.ID = primitive.NewObjectID()
+			userInfoID = data.ID
+			return nil
+		},
+		deleteFn: func(ctx context.Context, id string) (int64, error) {
+			if id != userInfoID.Hex() {
+				t.Fatalf("unexpected userinfo delete id %s", id)
+			}
+			order = append(order, "userinfo")
+			return 1, nil
+		},
+	}
+	userAuthClient := &fakeRegisterUserAuthModel{
+		insertFn: func(ctx context.Context, data *model.UserAuth) error { return authErr },
+		findFn: func(ctx context.Context, id primitive.ObjectID) (*model.UserAuth, error) {
+			if id != userInfoID {
+				t.Fatalf("unexpected lookup userInfoID %v", id)
+			}
+			return &model.UserAuth{ID: authID, UserInfoID: userInfoID}, nil
+		},
+		deleteFn: func(ctx context.Context, id string) (int64, error) {
+			if id != authID.Hex() {
+				t.Fatalf("unexpected userauth delete id %s", id)
+			}
+			order = append(order, "userauth")
+			return 1, nil
+		},
+	}
+	svcCtx := &svc.ServiceContext{Config: config.Config{}, UserInfoClient: userInfoClient, UserAuthClient: userAuthClient}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+
+	_, err := l.RegisterV2(&pb.RegisterDataReq{Email: "uncertain@example.com", Password: "p"})
+	if err != authErr {
+		t.Fatalf("expected original error, got %v", err)
+	}
+	if len(order) != 2 || order[0] != "userauth" || order[1] != "userinfo" {
+		t.Fatalf("must delete userauth before userinfo, order=%v", order)
+	}
+}
+
+func TestRegisterV2KeepsUserInfoWhenUserAuthLookupFails(t *testing.T) {
+	authErr := errors.New("connection reset")
+	lookupErr := errors.New("mongo timeout")
+	userInfoDeleted := false
+	userAuthDeleted := false
+	userInfoClient := &fakeRegisterUserInfoModel{
+		insertFn: func(ctx context.Context, data *model.UserInfo) error {
+			data.ID = primitive.NewObjectID()
+			return nil
+		},
+		deleteFn: func(ctx context.Context, id string) (int64, error) {
+			userInfoDeleted = true
+			return 1, nil
+		},
+	}
+	userAuthClient := &fakeRegisterUserAuthModel{
+		insertFn: func(ctx context.Context, data *model.UserAuth) error { return authErr },
+		findFn: func(ctx context.Context, id primitive.ObjectID) (*model.UserAuth, error) {
+			return nil, lookupErr
+		},
+		deleteFn: func(ctx context.Context, id string) (int64, error) {
+			userAuthDeleted = true
+			return 1, nil
+		},
+	}
+	svcCtx := &svc.ServiceContext{Config: config.Config{}, UserInfoClient: userInfoClient, UserAuthClient: userAuthClient}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+
+	_, err := l.RegisterV2(&pb.RegisterDataReq{Email: "lookupfail@example.com", Password: "p"})
+	if err != authErr {
+		t.Fatalf("expected original error, got %v", err)
+	}
+	if userInfoDeleted || userAuthDeleted {
+		t.Fatalf("must not delete on uncertain lookup, userinfo=%v userauth=%v", userInfoDeleted, userAuthDeleted)
 	}
 }

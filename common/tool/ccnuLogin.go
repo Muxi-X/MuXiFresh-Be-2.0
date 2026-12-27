@@ -1,6 +1,9 @@
 package tool
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -16,22 +19,36 @@ const (
 	ccnuCASBaseURL  = "https://account.ccnu.edu.cn"
 	ccnuServiceURL  = "https://one.ccnu.edu.cn/cas/login_portal"
 	ccnuCASLoginDir = "/cas/login"
+
+	ccnuLoginTimeout  = 5 * time.Second
+	ccnuMaxBodyBytes  = 1 << 20
+	ccnuMaxRedirects  = 10
+	ccnuServiceHost   = "one.ccnu.edu.cn"
+	ccnuServicePath   = "/cas/login_portal"
+	ccnuServiceScheme = "https"
 )
 
-func CCNULogin(studentID string, password string) bool {
-	return ccnuLoginWithBase(ccnuCASBaseURL, studentID, password)
+// CCNULogin 校验 CCNU 一站式账号密码。返回 (false, nil) 表示密码错误或被 CAS 拒绝，
+// 返回非 nil error 表示网络、协议或上游服务异常，调用方不应把它误判为密码错误。
+func CCNULogin(ctx context.Context, studentID string, password string) (bool, error) {
+	return ccnuLoginWithBase(ctx, ccnuCASBaseURL, studentID, password)
 }
 
 // ccnuLoginWithBase 抽出实际请求逻辑供测试注入本地 CAS 服务地址。
-func ccnuLoginWithBase(baseURL, studentID, password string) bool {
+func ccnuLoginWithBase(ctx context.Context, baseURL, studentID, password string) (bool, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, ccnuLoginTimeout)
+	defer cancel()
+
 	jar, err := cookiejar.New(&cookiejar.Options{})
 	if err != nil {
-		return false
+		return false, fmt.Errorf("create cas cookie jar: %w", err)
 	}
 	client := &http.Client{
-		Jar:     jar,
-		Timeout: 5 * time.Second,
+		Jar: jar,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= ccnuMaxRedirects {
+				return errors.New("too many CAS redirects")
+			}
 			// 登录页 GET 允许跟随重定向；POST 登录成功会 302 到 service 并携带
 			// ticket，保留 302 响应便于判定而不是自动跟到业务页。
 			if len(via) > 0 && via[0].Method == http.MethodPost {
@@ -42,21 +59,25 @@ func ccnuLoginWithBase(baseURL, studentID, password string) bool {
 	}
 
 	loginPageURL := baseURL + ccnuCASLoginDir + "?" + url.Values{"service": {ccnuServiceURL}}.Encode()
-	resp, err := client.Get(loginPageURL)
+	getReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, loginPageURL, nil)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("build cas login page request: %w", err)
+	}
+	resp, err := client.Do(getReq)
+	if err != nil {
+		return false, fmt.Errorf("fetch cas login page: %w", err)
 	}
 	defer resp.Body.Close()
-	htmlBody, err := io.ReadAll(resp.Body)
+	htmlBody, err := readLimited(resp.Body, ccnuMaxBodyBytes)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read cas login page: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return false, fmt.Errorf("unexpected cas login page status %d", resp.StatusCode)
 	}
 	js, st, ok := parseCasLogin(string(htmlBody))
 	if !ok {
-		return false
+		return false, errors.New("parse cas login page failed")
 	}
 
 	postURL := baseURL + ccnuCASLoginDir + ";jsessionid=" + url.PathEscape(js) +
@@ -69,9 +90,9 @@ func ccnuLoginWithBase(baseURL, studentID, password string) bool {
 		"_eventId":  {"submit"},
 		"submit":    {"登录"},
 	}
-	req, err := http.NewRequest(http.MethodPost, postURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, postURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return false
+		return false, fmt.Errorf("build cas login request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", baseURL)
@@ -79,18 +100,37 @@ func ccnuLoginWithBase(baseURL, studentID, password string) bool {
 
 	resp, err = client.Do(req)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("submit cas login: %w", err)
 	}
 	defer resp.Body.Close()
 	// 丢弃响应体避免连接泄漏，同时保留状态码与 Location 做判定。
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return isCasLoginSuccess(resp, postURL)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, ccnuMaxBodyBytes))
+	switch resp.StatusCode {
+	case http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect:
+		return isCasLoginSuccess(resp, postURL), nil
+	case http.StatusOK:
+		// CAS 登录失败页通常返回 200 且不跳转服务端票据。
+		return false, nil
+	default:
+		return false, fmt.Errorf("unexpected cas login status %d", resp.StatusCode)
+	}
 }
 
-// isCasLoginSuccess 通过 302 跳转目标是否携带 service 票据判定登录成功，
-// 避免失败页仅带 cookie 时被误判。
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("response body exceeds limit")
+	}
+	return data, nil
+}
+
+// isCasLoginSuccess 通过跳转目标是否严格指向服务端 HTTPS 登录回调并携带 ticket 判定成功，
+// 避免失败页仅带 cookie 或伪造跳转目标时被误判。
 func isCasLoginSuccess(resp *http.Response, requestURL string) bool {
-	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusSeeOther && resp.StatusCode != http.StatusTemporaryRedirect {
 		return false
 	}
 	location := resp.Header.Get("Location")
@@ -106,7 +146,10 @@ func isCasLoginSuccess(resp *http.Response, requestURL string) bool {
 		return false
 	}
 	target = base.ResolveReference(target)
-	if target.Hostname() != "one.ccnu.edu.cn" {
+	if target.Scheme != ccnuServiceScheme ||
+		target.Hostname() != ccnuServiceHost ||
+		(target.Port() != "" && target.Port() != "443") ||
+		target.Path != ccnuServicePath {
 		return false
 	}
 	return target.Query().Get("ticket") != ""

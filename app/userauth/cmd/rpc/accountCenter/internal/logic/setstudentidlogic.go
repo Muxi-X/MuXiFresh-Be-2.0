@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"go.mongodb.org/mongo-driver/bson/primitive"
-	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/internal/svc"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/pb"
@@ -42,8 +41,13 @@ func (l *SetStudentIDLogic) SetStudentID(in *pb.SetStudentIDReq) (*pb.SetStudent
 	if !errors.Is(err, model.ErrNotFound) {
 		return nil, err
 	}
-	//一站式登录
-	if !ccnuLogin(in.StudentID, in.Password) {
+	// 一站式登录：网络/上游异常单独返回，便于调用方与密码错误区分。
+	matched, err := ccnuLogin(l.ctx, in.StudentID, in.Password)
+	if err != nil {
+		l.Errorf("ccnu login for %s failed: %v", in.StudentID, err)
+		return nil, err
+	}
+	if !matched {
 		return nil, errors.New("student_id or password is wrong")
 	}
 	//存userinfo
@@ -51,13 +55,17 @@ func (l *SetStudentIDLogic) SetStudentID(in *pb.SetStudentIDReq) (*pb.SetStudent
 	if err != nil {
 		return nil, err
 	}
-	_, err = l.svcCtx.UserInfoClient.Update(l.ctx, &model.UserInfo{
-		ID:        uid,
-		StudentID: in.StudentID,
-		UpdateAt:  time.Now(),
-	})
+	// 定向更新 student_id，避免整文档 $set 把 TestResult 等历史字段零值写回；
+	// student_id 唯一索引兜底并发查重与更新之间的竞态。
+	res, err := l.svcCtx.UserInfoClient.UpdateStudentIDByID(l.ctx, uid, in.StudentID)
 	if err != nil {
+		if model.IsDuplicateKey(err) {
+			return nil, errors.New("the student_id  already bind")
+		}
 		return nil, err
+	}
+	if res == nil || res.MatchedCount == 0 {
+		return nil, errors.New("user not found")
 	}
 	return &pb.SetStudentIDResp{
 		Flag: true,
