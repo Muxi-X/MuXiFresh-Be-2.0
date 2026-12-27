@@ -8,6 +8,7 @@ import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/internal/svc"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/pb"
 	"MuXiFresh-Be-2.0/app/userauth/model"
+	"MuXiFresh-Be-2.0/common/xerr"
 
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -134,5 +135,28 @@ func TestSetStudentIDRejectsMissingUser(t *testing.T) {
 	})
 	if err == nil || err.Error() != "user not found" {
 		t.Fatalf("expected user not found when matched=0, got %v", err)
+	}
+}
+
+func TestSetStudentIDMapsCASInfraError(t *testing.T) {
+	previousLogin := ccnuLogin
+	ccnuLogin = func(ctx context.Context, studentID, password string) (bool, error) {
+		return false, errors.New("dial tcp: timeout")
+	}
+	t.Cleanup(func() { ccnuLogin = previousLogin })
+
+	userInfo := &fakeSetStudentIDUserInfoModel{findErr: model.ErrNotFound}
+	l := NewSetStudentIDLogic(context.Background(), &svc.ServiceContext{UserInfoClient: userInfo})
+	_, err := l.SetStudentID(&pb.SetStudentIDReq{
+		UserId:    primitive.NewObjectID().Hex(),
+		StudentID: "20240001",
+		Password:  "secret",
+	})
+	var codeErr *xerr.CodeError
+	if !errors.As(err, &codeErr) || codeErr.GetErrMsg() != "认证服务繁忙，请稍后重试" {
+		t.Fatalf("expected stable CAS failure message, got %v", err)
+	}
+	if userInfo.updateCall != 0 {
+		t.Fatalf("CAS failure must not update userinfo, got %d", userInfo.updateCall)
 	}
 }

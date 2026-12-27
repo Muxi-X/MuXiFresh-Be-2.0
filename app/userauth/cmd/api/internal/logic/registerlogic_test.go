@@ -13,6 +13,7 @@ import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/types"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/accountcenterclient"
 	"MuXiFresh-Be-2.0/common/globalKey"
+	"MuXiFresh-Be-2.0/common/tool"
 
 	"google.golang.org/grpc"
 )
@@ -34,14 +35,17 @@ type fakeAccountCenter struct {
 	loginID            string
 	lastLegacyPass     string
 	lastPasswordV2     string
+	lastLegacyRegister string
+	lastLegacySetPass  string
 	setPasswordCalled  int
 	setPasswordV2Calls int
 	lastSetPass        string
 	lastSetPassV2      string
 }
 
-func (f *fakeAccountCenter) Register(context.Context, *accountcenterclient.RegisterDataReq, ...grpc.CallOption) (*accountcenterclient.RegisterDataResp, error) {
+func (f *fakeAccountCenter) Register(_ context.Context, in *accountcenterclient.RegisterDataReq, _ ...grpc.CallOption) (*accountcenterclient.RegisterDataResp, error) {
 	f.legacyRegistered++
+	f.lastLegacyRegister = in.Password
 	if f.registerErr != nil {
 		return nil, f.registerErr
 	}
@@ -212,7 +216,8 @@ func TestSetEmailRestoresCodeWhenRPCFailsThenRetries(t *testing.T) {
 	}
 }
 
-func TestRegisterUsesV2AndFailsClosedOnOldRPC(t *testing.T) {
+func TestRegisterUsesV2AndFallsBackToLegacyMD5(t *testing.T) {
+	resetLegacyRPCModesForTest()
 	restores := stubRegisterSeams(t, true)
 
 	client := &fakeAccountCenter{}
@@ -224,16 +229,20 @@ func TestRegisterUsesV2AndFailsClosedOnOldRPC(t *testing.T) {
 		t.Fatalf("expected RegisterV2 only, v2=%d legacy=%d", client.registered, client.legacyRegistered)
 	}
 
-	// 命中尚未升级的旧 RPC 时绝不能退回旧 Register（否则会把明文直接落库）。
+	// 命中尚未升级的旧 RPC 时降级到旧 Register，但只能发送 MD5 摘要，不能发明文。
+	resetLegacyRPCModesForTest()
 	client = &fakeAccountCenter{registerV2Err: status.Error(codes.Unimplemented, "unknown method")}
 	l = NewRegisterLogic(context.Background(), registerServiceContext(client))
-	if _, err := l.Register(&types.RegisterReq{Email: "old@example.com", Password: "pw", VerifyCode: "ABCDEF"}); err == nil {
-		t.Fatal("expected unimplemented RegisterV2 error")
+	if _, err := l.Register(&types.RegisterReq{Email: "old@example.com", Password: "pw", VerifyCode: "ABCDEF"}); err != nil {
+		t.Fatalf("legacy fallback register failed: %v", err)
 	}
-	if client.legacyRegistered != 0 {
-		t.Fatalf("must not fallback to legacy Register, got %d calls", client.legacyRegistered)
+	if client.legacyRegistered != 1 {
+		t.Fatalf("expected fallback to legacy Register, got %d calls", client.legacyRegistered)
 	}
-	if len(*restores) != 1 {
-		t.Fatalf("failed register must restore verification code")
+	if client.lastLegacyRegister != tool.EncryptedPasswordMD5("pw") {
+		t.Fatalf("legacy Register must receive MD5 digest, got %q", client.lastLegacyRegister)
+	}
+	if len(*restores) != 0 {
+		t.Fatalf("successful fallback must not restore code")
 	}
 }

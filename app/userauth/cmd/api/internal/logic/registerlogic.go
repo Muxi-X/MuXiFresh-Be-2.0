@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"github.com/golang-jwt/jwt/v4"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
@@ -52,10 +54,26 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (resp *types.RegisterRe
 	}
 
 	//写入数据库
-	registerDataResp, err := l.svcCtx.AccountCenterClient.RegisterV2(l.ctx, &accountcenterclient.RegisterDataReq{
-		Email:    email,
-		Password: req.Password,
-	})
+	legacyRegister := func() (*accountcenterclient.RegisterDataResp, error) {
+		// 旧 Register 只接受 MD5 摘要，降级时必须先本地哈希，不能发送明文。
+		return l.svcCtx.AccountCenterClient.Register(l.ctx, &accountcenterclient.RegisterDataReq{
+			Email:    email,
+			Password: tool.EncryptedPasswordMD5(req.Password),
+		})
+	}
+	var registerDataResp *accountcenterclient.RegisterDataResp
+	if legacyRPCModeActive("register") {
+		registerDataResp, err = legacyRegister()
+	} else {
+		registerDataResp, err = l.svcCtx.AccountCenterClient.RegisterV2(l.ctx, &accountcenterclient.RegisterDataReq{
+			Email:    email,
+			Password: req.Password,
+		})
+		if status.Code(err) == codes.Unimplemented {
+			markLegacyRPCMode("register")
+			registerDataResp, err = legacyRegister()
+		}
+	}
 	if err != nil {
 		l.restoreCode(email, req.VerifyCode)
 		return nil, err

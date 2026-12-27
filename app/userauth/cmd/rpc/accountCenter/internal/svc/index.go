@@ -2,11 +2,13 @@ package svc
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"MuXiFresh-Be-2.0/common/mongodb"
 
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // EnsureAccountIndexes 确保账户身份两个集合的邮箱唯一约束（账户数据归属方
@@ -24,6 +26,35 @@ func EnsureAccountIndexes(url, db string) error {
 		return err
 	}
 	defer client.Disconnect(context.Background())
+
+	// 存量文档可能把未绑定学号写成空串/ null；sparse unique 只跳过字段缺失的文档，
+	// 多篇空串会撞唯一索引导致启动失败，因此先清理空值并显式检测重复非空学号。
+	userInfo := client.Database(db).Collection("userinfo")
+	if _, err := userInfo.UpdateMany(ctx,
+		bson.M{"$or": bson.A{bson.M{"student_id": ""}, bson.M{"student_id": nil}}},
+		bson.M{"$unset": bson.M{"student_id": ""}},
+	); err != nil {
+		return fmt.Errorf("unset empty student_id: %w", err)
+	}
+	dupCur, err := userInfo.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"student_id": bson.M{"$exists": true, "$nin": bson.A{"", nil}}}}},
+		{{Key: "$group", Value: bson.M{"_id": "$student_id", "count": bson.M{"$sum": 1}}}},
+		{{Key: "$match", Value: bson.M{"count": bson.M{"$gt": 1}}}},
+		{{Key: "$limit", Value: 1}},
+	})
+	if err != nil {
+		return fmt.Errorf("check duplicate student_id: %w", err)
+	}
+	if dupCur.Next(ctx) {
+		var dup struct {
+			ID    string `bson:"_id"`
+			Count int    `bson:"count"`
+		}
+		_ = dupCur.Decode(&dup)
+		_ = dupCur.Close(ctx)
+		return fmt.Errorf("duplicate student_id %q (%d records), clean before starting accountCenter", dup.ID, dup.Count)
+	}
+	_ = dupCur.Close(ctx)
 
 	specs := []mongodb.IndexSpec{
 		{

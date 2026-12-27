@@ -61,50 +61,68 @@ func (l *RegisterLogic) createAccount(email, storedPassword string) (*pb.Registe
 		}
 		return nil, err
 	}
-	if err := l.svcCtx.UserAuthClient.Insert(l.ctx, &model.UserAuth{
+	authErr := l.svcCtx.UserAuthClient.Insert(l.ctx, &model.UserAuth{
 		Email:      email,
 		Password:   storedPassword,
 		UserInfoID: userInfo.ID,
 		UpdateAt:   time.Now(),
 		CreateAt:   time.Now(),
-	}); err != nil {
+	})
+	if authErr != nil {
 		// 邮箱唯一冲突：userinfo 插入成功但 userauth 已存在同邮箱，回滚本次 userinfo；
 		// 两者同为重复键结果，返回"已注册"，不能让它留下孤儿 userinfo。
-		if model.IsDuplicateKey(err) {
+		if model.IsDuplicateKey(authErr) {
 			l.rollbackUserInfo(userInfo.ID.Hex())
 			return nil, xerr.NewErrCode(xerr.EMAIL_REGISTERED_ERROR)
 		}
-		// 超时/连接中断等不确定失败：服务端可能已提交 userauth，先按 userInfoID
-		// 反查确认，成功清理 userauth 后再删 userinfo，避免留下永久占用邮箱的孤立 auth。
-		l.compensateUncertainRegister(userInfo.ID)
-		return nil, err
+		return l.recoverUncertainUserAuth(userInfo.ID, email, storedPassword, authErr)
 	}
-	return &pb.RegisterDataResp{
-		ID: userInfo.ID.String()[10:34],
-	}, nil
+	return registerResp(userInfo.ID), nil
 }
 
-// compensateUncertainRegister 处理 UserAuth 写入结果不确定的补偿：先反查 userauth，
-// 只有确认其不存在或已成功删除后才删除 userinfo；反查失败时保留 userinfo 待人工对账，
-// 避免误删资料留下无法再注册的孤立 userauth。
-func (l *RegisterLogic) compensateUncertainRegister(userInfoID primitive.ObjectID) {
+func registerResp(id primitive.ObjectID) *pb.RegisterDataResp {
+	return &pb.RegisterDataResp{ID: id.String()[10:34]}
+}
+
+// recoverUncertainUserAuth 处理 UserAuth 写入超时/断连等不确定结果：在独立上下文中
+// 重试一次幂等插入，再按 userInfoID 反查确认。若首次写入其实已提交，直接按注册成功
+// 返回；确认未提交则回滚 userinfo；反查仍失败时保留 userinfo 记日志待人工对账。
+func (l *RegisterLogic) recoverUncertainUserAuth(userInfoID primitive.ObjectID, email, storedPassword string, originalErr error) (*pb.RegisterDataResp, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	retryErr := l.svcCtx.UserAuthClient.Insert(ctx, &model.UserAuth{
+		Email:      email,
+		Password:   storedPassword,
+		UserInfoID: userInfoID,
+		UpdateAt:   time.Now(),
+		CreateAt:   time.Now(),
+	})
+	if retryErr == nil {
+		// 首次失败实际未提交，幂等重试已补齐 userauth，账号完整可用。
+		return registerResp(userInfoID), nil
+	}
+
 	auth, findErr := l.svcCtx.UserAuthClient.FindOneByUserId(ctx, userInfoID)
 	switch {
-	case findErr == nil:
-		if auth != nil {
-			if _, delErr := l.svcCtx.UserAuthClient.Delete(ctx, auth.ID.Hex()); delErr != nil {
-				logx.WithContext(l.ctx).Errorf("register rollback userauth %s failed: %v", auth.ID.Hex(), delErr)
-				return
-			}
+	case findErr == nil && auth != nil:
+		if auth.UserInfoID == userInfoID {
+			// 首次写入实际已提交（重试撞唯一键），直接返回成功。
+			return registerResp(userInfoID), nil
+		}
+		logx.WithContext(l.ctx).Errorf("register recovery found mismatched userauth for userinfo %s", userInfoID.Hex())
+		return nil, originalErr
+	case errors.Is(findErr, model.ErrNotFound):
+		if model.IsDuplicateKey(retryErr) {
+			// 同邮箱被其他 userauth 占用，回滚本次 userinfo 并提示已注册。
+			l.deleteUserInfo(ctx, userInfoID.Hex())
+			return nil, xerr.NewErrCode(xerr.EMAIL_REGISTERED_ERROR)
 		}
 		l.deleteUserInfo(ctx, userInfoID.Hex())
-	case errors.Is(findErr, model.ErrNotFound):
-		l.deleteUserInfo(ctx, userInfoID.Hex())
+		return nil, originalErr
 	default:
-		logx.WithContext(l.ctx).Errorf("register compensation skipped for userinfo %s: userauth lookup failed: %v", userInfoID.Hex(), findErr)
+		logx.WithContext(l.ctx).Errorf("register recovery skipped for userinfo %s: userauth lookup failed: %v", userInfoID.Hex(), findErr)
+		return nil, originalErr
 	}
 }
 

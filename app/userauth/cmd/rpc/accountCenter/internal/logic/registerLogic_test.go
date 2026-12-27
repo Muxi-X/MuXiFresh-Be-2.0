@@ -311,11 +311,11 @@ func TestLegacyRegisterStoresProvidedDigestUnchanged(t *testing.T) {
 	}
 }
 
-func TestRegisterV2CompensatesCommittedUserAuthOnUncertainError(t *testing.T) {
+func TestRegisterV2RecoversWhenUserAuthCommittedButReturnedError(t *testing.T) {
 	authErr := errors.New("connection reset")
 	authID := primitive.NewObjectID()
 	var userInfoID primitive.ObjectID
-	var order []string
+	userInfoDeleted := false
 	userInfoClient := &fakeRegisterUserInfoModel{
 		insertFn: func(ctx context.Context, data *model.UserInfo) error {
 			data.ID = primitive.NewObjectID()
@@ -323,10 +323,7 @@ func TestRegisterV2CompensatesCommittedUserAuthOnUncertainError(t *testing.T) {
 			return nil
 		},
 		deleteFn: func(ctx context.Context, id string) (int64, error) {
-			if id != userInfoID.Hex() {
-				t.Fatalf("unexpected userinfo delete id %s", id)
-			}
-			order = append(order, "userinfo")
+			userInfoDeleted = true
 			return 1, nil
 		},
 	}
@@ -338,23 +335,61 @@ func TestRegisterV2CompensatesCommittedUserAuthOnUncertainError(t *testing.T) {
 			}
 			return &model.UserAuth{ID: authID, UserInfoID: userInfoID}, nil
 		},
+	}
+	svcCtx := &svc.ServiceContext{Config: config.Config{}, UserInfoClient: userInfoClient, UserAuthClient: userAuthClient}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+
+	resp, err := l.RegisterV2(&pb.RegisterDataReq{Email: "uncertain@example.com", Password: "p"})
+	if err != nil {
+		t.Fatalf("committed userauth should recover as success, got %v", err)
+	}
+	if resp == nil || resp.ID == "" {
+		t.Fatal("expected registered user id")
+	}
+	if userInfoDeleted {
+		t.Fatal("recovered registration must not delete userinfo")
+	}
+}
+
+func TestRegisterV2RetriesUserAuthInsertAfterUncertainError(t *testing.T) {
+	authErr := errors.New("connection reset")
+	attempts := 0
+	var userInfoID primitive.ObjectID
+	userInfoDeleted := false
+	userInfoClient := &fakeRegisterUserInfoModel{
+		insertFn: func(ctx context.Context, data *model.UserInfo) error {
+			data.ID = primitive.NewObjectID()
+			userInfoID = data.ID
+			return nil
+		},
 		deleteFn: func(ctx context.Context, id string) (int64, error) {
-			if id != authID.Hex() {
-				t.Fatalf("unexpected userauth delete id %s", id)
-			}
-			order = append(order, "userauth")
+			userInfoDeleted = true
 			return 1, nil
+		},
+	}
+	userAuthClient := &fakeRegisterUserAuthModel{
+		insertFn: func(ctx context.Context, data *model.UserAuth) error {
+			attempts++
+			if attempts == 1 {
+				return authErr
+			}
+			if data.UserInfoID != userInfoID {
+				t.Fatalf("retry userInfoID mismatch: got %v want %v", data.UserInfoID, userInfoID)
+			}
+			return nil
 		},
 	}
 	svcCtx := &svc.ServiceContext{Config: config.Config{}, UserInfoClient: userInfoClient, UserAuthClient: userAuthClient}
 	l := NewRegisterLogic(context.Background(), svcCtx)
 
-	_, err := l.RegisterV2(&pb.RegisterDataReq{Email: "uncertain@example.com", Password: "p"})
-	if err != authErr {
-		t.Fatalf("expected original error, got %v", err)
+	if _, err := l.RegisterV2(&pb.RegisterDataReq{Email: "retry@example.com", Password: "p"}); err != nil {
+		t.Fatalf("retry insert should recover registration, got %v", err)
 	}
-	if len(order) != 2 || order[0] != "userauth" || order[1] != "userinfo" {
-		t.Fatalf("must delete userauth before userinfo, order=%v", order)
+	if attempts != 2 {
+		t.Fatalf("expected two insert attempts, got %d", attempts)
+	}
+	if userInfoDeleted {
+		t.Fatal("recovered registration must not delete userinfo")
 	}
 }
 

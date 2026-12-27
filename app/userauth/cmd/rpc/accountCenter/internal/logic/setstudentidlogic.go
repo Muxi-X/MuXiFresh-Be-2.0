@@ -3,6 +3,7 @@ package logic
 import (
 	"MuXiFresh-Be-2.0/app/userauth/model"
 	"MuXiFresh-Be-2.0/common/tool"
+	"MuXiFresh-Be-2.0/common/xerr"
 	"context"
 	"errors"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -45,7 +46,7 @@ func (l *SetStudentIDLogic) SetStudentID(in *pb.SetStudentIDReq) (*pb.SetStudent
 	matched, err := ccnuLogin(l.ctx, in.StudentID, in.Password)
 	if err != nil {
 		l.Errorf("ccnu login for %s failed: %v", in.StudentID, err)
-		return nil, err
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "认证服务繁忙，请稍后重试")
 	}
 	if !matched {
 		return nil, errors.New("student_id or password is wrong")

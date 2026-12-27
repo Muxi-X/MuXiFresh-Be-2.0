@@ -6,6 +6,9 @@ import (
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/types"
 	"MuXiFresh-Be-2.0/common/ctxData"
+	"MuXiFresh-Be-2.0/common/tool"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestSetPasswordUsesV2Plaintext(t *testing.T) {
@@ -22,5 +25,18 @@ func TestSetPasswordUsesV2Plaintext(t *testing.T) {
 	}
 	if client.lastSetPassV2 != "pw" {
 		t.Fatalf("SetPasswordV2 must receive plaintext, got %q", client.lastSetPassV2)
+	}
+}
+
+func TestSetPasswordFallsBackToLegacyMD5(t *testing.T) {
+	resetLegacyRPCModesForTest()
+	client := &fakeAccountCenter{setPasswordV2Err: status.Error(codes.Unimplemented, "unknown method")}
+	l := NewSetPasswordLogic(context.Background(), registerServiceContext(client))
+	l.ctx = context.WithValue(context.Background(), ctxData.CtxKeyJwtEmail, "user@example.com")
+	if _, err := l.SetPassword(&types.SetPasswordReq{Password: "pw"}); err != nil {
+		t.Fatalf("legacy set password fallback failed: %v", err)
+	}
+	if client.setPasswordCalled != 1 || client.lastSetPass != tool.EncryptedPasswordMD5("pw") {
+		t.Fatalf("legacy SetPassword must receive MD5 digest, calls=%d pass=%q", client.setPasswordCalled, client.lastSetPass)
 	}
 }
