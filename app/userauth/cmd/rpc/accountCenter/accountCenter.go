@@ -19,11 +19,28 @@ import (
 
 var configFile = flag.String("f", "etc/accountCenter.yaml", "the config file")
 
+// disableSensitiveRPCServerLogging 禁止 go-zero 服务端统计拦截器记录认证请求体，
+// 同时覆盖旧协议 Login 与明文协议 LoginV2。
+func disableSensitiveRPCServerLogging() {
+	for _, method := range []string{
+		pb.AccountCenterClient_Register_FullMethodName,
+		pb.AccountCenterClient_Login_FullMethodName,
+		pb.AccountCenterClient_LoginV2_FullMethodName,
+		pb.AccountCenterClient_SetPassword_FullMethodName,
+		pb.AccountCenterClient_CcnuLogin_FullMethodName,
+		pb.AccountCenterClient_SetStudentID_FullMethodName,
+		pb.AccountCenterClient_SetEmail_FullMethodName,
+	} {
+		zrpc.DontLogContentForMethod(method)
+	}
+}
+
 func main() {
 	flag.Parse()
 
 	var c config.Config
 	nacos.MustLoadService("accountCenter", &c, &c.Infra)
+	disableSensitiveRPCServerLogging()
 	ctx := svc.NewServiceContext(c)
 
 	s := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {

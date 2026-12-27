@@ -145,7 +145,6 @@ func TestShouldDropLegacyEmailIndex(t *testing.T) {
 	key := bson.D{{Key: "email", Value: 1}}
 	want := IndexSpec{Collection: "userinfo", Name: "userinfo_email_unique", Keys: key, Unique: true, Sparse: true}
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	for _, tc := range []struct {
 		name string
 		info indexInfo
