@@ -89,7 +89,7 @@ func TestSubmissionRetryAndStatus(t *testing.T) {
 	m.latest = nil
 	m.versions = nil
 	m.conflicts = 10
-	if _, err := l.SetSubmission(req); !mongo.IsDuplicateKeyError(err) || !reflect.DeepEqual(m.versions, []int64{1, 2, 3, 4, 5}) {
+	if _, err := l.SetSubmission(req); err == nil || err.Error() != "提交冲突，请重试" || !reflect.DeepEqual(m.versions, []int64{1, 2, 3, 4, 5}) {
 		t.Fatal(err, m.versions)
 	}
 	m.versions = nil

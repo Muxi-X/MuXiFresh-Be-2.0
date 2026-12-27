@@ -77,3 +77,16 @@ func TestBuildExportSheets(t *testing.T) {
 		}
 	})
 }
+
+func TestHeaderColumnNameSupportsMultiLetterColumns(t *testing.T) {
+	cases := map[int]string{0: "A", 25: "Z", 26: "AA", 27: "AB", 51: "AZ", 52: "BA"}
+	for idx, want := range cases {
+		got, err := headerColumnName(idx)
+		if err != nil {
+			t.Fatalf("headerColumnName(%d): %v", idx, err)
+		}
+		if got != want {
+			t.Fatalf("headerColumnName(%d) = %q, want %q", idx, got, want)
+		}
+	}
+}

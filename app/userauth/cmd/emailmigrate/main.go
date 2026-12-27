@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/emailmigrate/migrate"
 	"MuXiFresh-Be-2.0/common/infra"
@@ -19,19 +20,19 @@ import (
 // 并迁移学号），再把全库邮箱域名拍平为小写，供建 email 唯一索引前使用。
 // 默认 dry-run，仅加 -apply 才写入；不进任何服务启动路径，由运维手动执行一次。
 //
-// 用法（DSN 含凭据，命令不会回显它）：
+// 用法（DSN 含凭据，不放在命令行参数里，避免 ps 泄露）：
 //
-//	go run ./app/userauth/cmd/emailmigrate -dsn "<mongo uri>[:port]/<db>"
-//	go run ./app/userauth/cmd/emailmigrate -dsn "<mongo uri>[:port]/<db>" -apply
+//	EMAILMIGRATE_DSN="<mongo uri>[:port]/<db>" go run ./app/userauth/cmd/emailmigrate
+//	EMAILMIGRATE_DSN="<mongo uri>[:port]/<db>" go run ./app/userauth/cmd/emailmigrate -apply
 //
-// 不传 -dsn 时回退到 Nacos infra（需能连上 Nacos）。
+// 未设置 EMAILMIGRATE_DSN 时回退到 Nacos infra（需能连上 Nacos）。
 func main() {
 	apply := flag.Bool("apply", false, "真正写入改动；默认只做 dry-run 打印计划")
-	dsn := flag.String("dsn", "", "MongoDB 连接串（含数据库名），如 mongodb://user:pass@host:27017/dbname")
-	dbName := flag.String("db", "", "数据库名；仅在 DSN 未带库名时使用")
+	dbName := flag.String("db", "", "数据库名；仅在 EMAILMIGRATE_DSN 未带库名时使用，与 DSN 库名冲突时报错")
 	flag.Parse()
 
-	url, db, err := resolveTarget(*dsn, *dbName)
+	dsn, dsnSet := os.LookupEnv("EMAILMIGRATE_DSN")
+	url, db, err := resolveTarget(dsn, dsnSet, *dbName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "resolve mongo target:", err)
 		os.Exit(1)
@@ -55,26 +56,34 @@ func main() {
 	fmt.Println("done.")
 }
 
-// resolveTarget 返回治理目标；给出 -dsn 时只连该库（不回显 DSN），否则从 Nacos
-// infra 读取。数据库名优先取 -db，其次取 DSN 路径；都缺则报错。
-func resolveTarget(dsn, dbName string) (string, string, error) {
-	if dsn != "" {
+// resolveTarget 返回治理目标；显式设置 EMAILMIGRATE_DSN 时只连该库（不回显 DSN），
+// 未设置时才从 Nacos infra 读取。显式空值不会回退 Nacos，避免意外落到另一套库。
+// -db 仅用于补齐 DSN 缺失的库名；与 DSN 内库名不一致时拒绝执行。
+func resolveTarget(dsn string, dsnSet bool, dbName string) (string, string, error) {
+	if dsnSet {
+		dsn = strings.TrimSpace(dsn)
+		if dsn == "" {
+			return "", "", fmt.Errorf("EMAILMIGRATE_DSN 已设置但不能为空")
+		}
 		parsed, err := connstring.Parse(dsn)
 		if err != nil {
-			return "", "", fmt.Errorf("解析 -dsn 失败: %w", err)
+			return "", "", fmt.Errorf("解析 EMAILMIGRATE_DSN 失败: %w", err)
 		}
-		db := dbName
-		if db == "" {
-			db = parsed.Database
+		db := parsed.Database
+		if dbName != "" {
+			if db != "" && db != dbName {
+				return "", "", fmt.Errorf("-db 指定的库名 %q 与 EMAILMIGRATE_DSN 内的库名 %q 冲突", dbName, db)
+			}
+			db = dbName
 		}
 		if db == "" {
-			return "", "", fmt.Errorf("-dsn 未包含数据库名，请用 -db 指定")
+			return "", "", fmt.Errorf("EMAILMIGRATE_DSN 未包含数据库名，请用 -db 指定")
 		}
 		return dsn, db, nil
 	}
 
 	if dbName != "" {
-		return "", "", fmt.Errorf("-db 只能与 -dsn 一起使用")
+		return "", "", fmt.Errorf("-db 只能与 EMAILMIGRATE_DSN 一起使用")
 	}
 
 	var c infra.Config
