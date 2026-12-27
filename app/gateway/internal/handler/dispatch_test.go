@@ -45,7 +45,7 @@ func newDispatcher(t *testing.T, upstreams []config.Upstream) *Dispatcher {
 }
 
 func TestDispatcherRoutesByPrefix(t *testing.T) {
-	names := []string{"auth", "user", "exam", "task", "review", "form", "schedule"}
+	names := []string{"auth", "user", "task", "review", "form", "schedule"}
 	upstreams := make([]config.Upstream, 0, len(names))
 	for _, name := range names {
 		srv, u := startUpstream(t, name)
@@ -61,7 +61,6 @@ func TestDispatcherRoutesByPrefix(t *testing.T) {
 	}{
 		{path: "/api/v2/auth/login", want: "auth"},
 		{path: "/api/v2/users/info/1", want: "user"},
-		{path: "/api/v2/user/test/result", want: "exam"},
 		{path: "/api/v2/task/assigned/list", want: "task"},
 		{path: "/api/v2/review/export", want: "review"},
 		{path: "/api/v2/form/view", want: "form"},
@@ -84,10 +83,12 @@ func TestDispatcherReturnsNotFoundForUnknownPrefix(t *testing.T) {
 
 	d := newDispatcher(t, []config.Upstream{u})
 
-	rec := httptest.NewRecorder()
-	d.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v2/intro", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+	for _, path := range []string{"/api/v2/intro", "/api/v2/user/test", "/api/v2/user/test/result"} {
+		rec := httptest.NewRecorder()
+		d.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want %d", path, rec.Code, http.StatusNotFound)
+		}
 	}
 }
 

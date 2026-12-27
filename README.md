@@ -22,7 +22,6 @@ Nacos 的服务配置与基础设施配置约定见 [deploy/nacos/README.md](dep
 - review：审阅
 - schedule：进度
 - form：报名表
-- test：测验
 - gateway：网关（按前缀把 `/api/v2/**` 反代到各 API 服务）
 
 ## 开发
@@ -68,5 +67,5 @@ go-zero 的 `-f` 配置 flag 已不再使用，入口直接读取 Nacos。进入
   go run form.go
   ```
 
-ps：运行整个项目时，user 服务需要在 task，review，form，test 服务之前启动。
+ps：运行整个项目时，user 服务需要在 task，review，form 服务之前启动。
 

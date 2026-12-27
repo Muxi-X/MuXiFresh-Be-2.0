@@ -25,7 +25,6 @@ func Default() []Rule {
 		{Prefix: "/api/v2/users", Upstream: "user"},
 		{Prefix: "/api/v2/task", Upstream: "task"},
 		{Prefix: "/api/v2/review", Upstream: "review"},
-		{Prefix: "/api/v2/user/test", Upstream: "exam"},
 		{Prefix: "/api/v2/form", Upstream: "form"},
 		{Prefix: "/api/v2/recruit", Upstream: "form"},
 		{Prefix: "/api/v2/schedule", Upstream: "schedule"},

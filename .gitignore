@@ -17,8 +17,6 @@ app/task/cmd/api/task
 app/task/cmd/rpc/assignment/assignment
 app/task/cmd/rpc/comment/comment
 app/task/cmd/rpc/submission/submission
-app/test/api/test
-app/test/rpc/test
 app/user/cmd/api/user
 app/user/cmd/rpc/user/user
 app/userauth/cmd/api/user-auth
