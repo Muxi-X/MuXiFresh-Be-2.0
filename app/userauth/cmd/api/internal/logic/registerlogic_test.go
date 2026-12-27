@@ -244,3 +244,22 @@ func TestRegisterUsesV2AndFallsBackToLegacyMD5(t *testing.T) {
 		t.Fatalf("successful fallback must not restore code")
 	}
 }
+
+func TestRegisterDoesNotFallbackOnAmbiguousV2Error(t *testing.T) {
+	for _, code := range []codes.Code{codes.DeadlineExceeded, codes.DataLoss, codes.Unavailable} {
+		t.Run(code.String(), func(t *testing.T) {
+			restores := stubRegisterSeams(t, true)
+			client := &fakeAccountCenter{registerV2Err: status.Error(code, "ambiguous failure")}
+			l := NewRegisterLogic(context.Background(), registerServiceContext(client))
+			if _, err := l.Register(&types.RegisterReq{Email: "ambiguous@example.com", Password: "pw", VerifyCode: "ABCDEF"}); err == nil {
+				t.Fatal("expected ambiguous RegisterV2 error to surface")
+			}
+			if client.legacyRegistered != 0 {
+				t.Fatalf("must not fallback to legacy Register on %s, calls=%d", code, client.legacyRegistered)
+			}
+			if len(*restores) != 1 {
+				t.Fatalf("failed register must restore verification code")
+			}
+		})
+	}
+}

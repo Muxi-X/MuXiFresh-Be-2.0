@@ -44,7 +44,7 @@ func (l *SetPasswordLogic) SetPassword(req *types.SetPasswordReq) (resp *types.S
 		Email:    email,
 		Password: req.Password,
 	})
-	if shouldFallbackToLegacy(err) {
+	if shouldFallbackToLegacyWrite(err) {
 		setPasswordResp, err = legacySetPassword()
 	}
 	if err != nil {

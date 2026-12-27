@@ -63,7 +63,7 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (resp *types.RegisterRe
 		Email:    email,
 		Password: req.Password,
 	})
-	if shouldFallbackToLegacy(err) {
+	if shouldFallbackToLegacyWrite(err) {
 		registerDataResp, err = legacyRegister()
 	}
 	if err != nil {

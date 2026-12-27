@@ -39,3 +39,19 @@ func TestSetPasswordFallsBackToLegacyMD5(t *testing.T) {
 		t.Fatalf("legacy SetPassword must receive MD5 digest, calls=%d pass=%q", client.setPasswordCalled, client.lastSetPass)
 	}
 }
+
+func TestSetPasswordDoesNotFallbackOnAmbiguousV2Error(t *testing.T) {
+	for _, code := range []codes.Code{codes.DeadlineExceeded, codes.DataLoss, codes.Unavailable} {
+		t.Run(code.String(), func(t *testing.T) {
+			client := &fakeAccountCenter{setPasswordV2Err: status.Error(code, "ambiguous failure")}
+			l := NewSetPasswordLogic(context.Background(), registerServiceContext(client))
+			l.ctx = context.WithValue(context.Background(), ctxData.CtxKeyJwtEmail, "user@example.com")
+			if _, err := l.SetPassword(&types.SetPasswordReq{Password: "pw"}); err == nil {
+				t.Fatal("expected ambiguous SetPasswordV2 error to surface")
+			}
+			if client.setPasswordCalled != 0 {
+				t.Fatalf("must not fallback to legacy SetPassword on %s, calls=%d", code, client.setPasswordCalled)
+			}
+		})
+	}
+}
