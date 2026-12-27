@@ -28,7 +28,7 @@ func (f *fakeSetStudentIDUserInfoModel) FindByStudentID(ctx context.Context, stu
 	return nil, f.findErr
 }
 
-func (f *fakeSetStudentIDUserInfoModel) UpdateStudentIDByID(ctx context.Context, id primitive.ObjectID, studentID string) (*mongo.UpdateResult, error) {
+func (f *fakeSetStudentIDUserInfoModel) UpdateStudentID(ctx context.Context, id primitive.ObjectID, studentID string) (*mongo.UpdateResult, error) {
 	f.updateCall++
 	f.gotID = id
 	f.gotStudent = studentID

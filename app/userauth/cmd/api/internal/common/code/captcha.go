@@ -3,42 +3,29 @@ package code
 
 import (
 	"github.com/mojocn/base64Captcha"
-	"sync"
 )
 
 type Captcha struct {
 	Base64Captcha *base64Captcha.Captcha
 }
 
-// once 确保 internalCaptcha 对象只初始化⼀次
-var once sync.Once
-
-// internalCaptcha 内部使⽤的 Captcha 对象
-var internalCaptcha *Captcha
-
-// NewCaptcha 单例模式获取
+// NewCaptcha 每次按当前 redisClient 构造验证码实例，避免跨测试/重载配置时
+// 单例仍持有旧的 Redis store。
 func NewCaptcha() *Captcha {
-	once.Do(func() {
-		// 初始化 Captcha 对象
-		internalCaptcha = &Captcha{}
-		// 使⽤全局 Redis 对象，并配置存储 Key 的前缀
-		store := RedisStore{
-			RedisClient: redisClient,
-			KeyPrefix:   "fresh" + ":captcha:",
-		}
-
-		// 配置 base64Captcha 驱动信息
-		driver := base64Captcha.NewDriverDigit(
-			conf.Height,
-			conf.Width,
-			conf.Length,   // ⻓度
-			conf.Maxskew,  // 数字的最⼤倾斜⻆度
-			conf.Dotcount, // 图⽚背景⾥的混淆点数量
-		)
-		// 实例化 base64Captcha 并赋值给内部使⽤的 internalCaptcha 对象
-		internalCaptcha.Base64Captcha = base64Captcha.NewCaptcha(driver, &store)
-	})
-	return internalCaptcha
+	store := RedisStore{
+		RedisClient: redisClient,
+		KeyPrefix:   "fresh" + ":captcha:",
+	}
+	driver := base64Captcha.NewDriverDigit(
+		conf.Height,
+		conf.Width,
+		conf.Length,   // ⻓度
+		conf.Maxskew,  // 数字的最⼤倾斜⻆度
+		conf.Dotcount, // 图⽚背景⾥的混淆点数量
+	)
+	return &Captcha{
+		Base64Captcha: base64Captcha.NewCaptcha(driver, &store),
+	}
 }
 
 // GenerateCaptcha ⽣成图⽚验证码

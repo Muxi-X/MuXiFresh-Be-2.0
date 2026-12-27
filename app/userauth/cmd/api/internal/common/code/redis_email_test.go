@@ -442,3 +442,36 @@ func TestReleaseSendCodeQuotaOldWindowDoesNotAffectNewWindow(t *testing.T) {
 		t.Fatalf("late release must not free new window quota, ok=%v err=%v", ok, err)
 	}
 }
+
+func TestReserveSendCodeQuotaScriptIsIdempotentForSameToken(t *testing.T) {
+	withMiniredis(t)
+	ctx := context.Background()
+	key := SendCodeQuotaPrefix + "idempotent@example.com"
+	now := quotaNow().UnixMilli()
+
+	for i := 0; i < 2; i++ {
+		res, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript, []string{key},
+			now, SendCodeQuotaPeriod*1000, 1, "fixed-token")
+		if err != nil {
+			t.Fatalf("reserve attempt %d: %v", i+1, err)
+		}
+		if v, ok := res.(int64); !ok || v != 1 {
+			t.Fatalf("reserve attempt %d should be idempotent success, got %v", i+1, res)
+		}
+	}
+	card, err := redisClient.EvalCtx(ctx, `return redis.call('zcard', KEYS[1])`, []string{key})
+	if err != nil {
+		t.Fatalf("zcard: %v", err)
+	}
+	if v, ok := card.(int64); !ok || v != 1 {
+		t.Fatalf("same token must only occupy one slot, cardinality=%v", card)
+	}
+	res, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript, []string{key},
+		now, SendCodeQuotaPeriod*1000, 1, "other-token")
+	if err != nil {
+		t.Fatalf("reserve other token: %v", err)
+	}
+	if v, ok := res.(int64); !ok || v != 0 {
+		t.Fatalf("quota should remain exhausted for a new token, got %v", res)
+	}
+}

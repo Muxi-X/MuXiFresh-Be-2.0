@@ -64,12 +64,16 @@ return 0`
 local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local limit = tonumber(ARGV[3])
+local token = ARGV[4]
+if redis.call('zscore', KEYS[1], token) then
+	return 1
+end
 redis.call('zremrangebyscore', KEYS[1], '-inf', now - window)
 local current = redis.call('zcard', KEYS[1])
 if current >= limit then
 	return 0
 end
-redis.call('zadd', KEYS[1], now, ARGV[4])
+redis.call('zadd', KEYS[1], now, token)
 redis.call('pexpire', KEYS[1], window)
 return 1`
 
@@ -138,6 +142,11 @@ func TakeSendCodeQuota(ctx context.Context, email string) (bool, string, error) 
 		[]string{SendCodeQuotaPrefix + email},
 		quotaNow().UnixMilli(), SendCodeQuotaPeriod*1000, SendCodeQuota, token)
 	if err != nil {
+		// EvalCtx 超时等不确定失败时服务端可能已预占；用独立短上下文按同一 token
+		// 尽力回滚，避免丢失 token 造成配额白占。
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = ReleaseSendCodeQuota(cleanupCtx, email, token)
+		cancel()
 		return false, "", err
 	}
 	result, ok := reserved.(int64)

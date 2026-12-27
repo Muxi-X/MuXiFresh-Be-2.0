@@ -58,7 +58,7 @@ func (l *SetStudentIDLogic) SetStudentID(in *pb.SetStudentIDReq) (*pb.SetStudent
 	}
 	// 定向更新 student_id，避免整文档 $set 把 TestResult 等历史字段零值写回；
 	// student_id 唯一索引兜底并发查重与更新之间的竞态。
-	res, err := l.svcCtx.UserInfoClient.UpdateStudentIDByID(l.ctx, uid, in.StudentID)
+	res, err := l.svcCtx.UserInfoClient.UpdateStudentID(l.ctx, uid, in.StudentID)
 	if err != nil {
 		if model.IsDuplicateKey(err) {
 			return nil, errors.New("the student_id  already bind")

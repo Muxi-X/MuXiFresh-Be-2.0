@@ -29,7 +29,6 @@ type (
 		UpdateStudentID(ctx context.Context, id primitive.ObjectID, studentID string) (*mongo.UpdateResult, error)
 		UpdateTestByID(ctx context.Context, data *UserInfo) (*mongo.UpdateResult, error)
 		UpdateEmailByID(ctx context.Context, id primitive.ObjectID, email string) (*mongo.UpdateResult, error)
-		UpdateStudentIDByID(ctx context.Context, id primitive.ObjectID, studentID string) (*mongo.UpdateResult, error)
 		FindByUserType(ctx context.Context, userType string) ([]*UserInfo, error)
 	}
 
@@ -152,15 +151,6 @@ func (m *defaultUserInfoModel) UpdateTestByID(ctx context.Context, data *UserInf
 
 func (m *defaultUserInfoModel) UpdateEmailByID(ctx context.Context, id primitive.ObjectID, email string) (*mongo.UpdateResult, error) {
 	return m.updateFields(ctx, bson.M{"_id": id}, bson.M{"email": email})
-}
-
-// UpdateStudentIDByID 只更新指定账号的 student_id 字段，避免整文档 $set 把
-// TestResult 等非指针结构体零值写回导致历史数据被清零。
-func (m *defaultUserInfoModel) UpdateStudentIDByID(ctx context.Context, id primitive.ObjectID, studentID string) (*mongo.UpdateResult, error) {
-	return m.conn.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": bson.M{
-		"student_id": studentID,
-		"updateAt":   time.Now(),
-	}})
 }
 
 func (m *defaultUserInfoModel) FindByUserType(ctx context.Context, userType string) ([]*UserInfo, error) {
