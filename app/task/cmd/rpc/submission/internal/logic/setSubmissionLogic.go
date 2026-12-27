@@ -3,7 +3,6 @@ package logic
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -114,5 +113,5 @@ func (l *SetSubmissionLogic) SetSubmission(in *pb.SetSubmissionReq) (*pb.SetSubm
 		}
 		// 并发提交抢占版本，重新读取最高版本再试。
 	}
-	return nil, fmt.Errorf("提交冲突，请重试: %w", err)
+	return nil, errors.New("提交冲突，请重试")
 }

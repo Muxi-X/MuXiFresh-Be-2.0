@@ -56,6 +56,7 @@ func (l *ExportReviewExcelLogic) ExportReviewExcel(req *types.ExportReviewExcelR
 	}
 	// --- 生成 Excel ---
 	f := excelize.NewFile()
+	defer func() { _ = f.Close() }()
 
 	sheets := buildExportSheets(req.Group, rows)
 
@@ -63,30 +64,39 @@ func (l *ExportReviewExcelLogic) ExportReviewExcel(req *types.ExportReviewExcelR
 
 	for idx, s := range sheets {
 		if idx == 0 {
-			f.SetSheetName("Sheet1", s.name)
+			if err := f.SetSheetName("Sheet1", s.name); err != nil {
+				return nil, "", err
+			}
 		} else {
-			f.NewSheet(s.name)
+			if _, err := f.NewSheet(s.name); err != nil {
+				return nil, "", err
+			}
 		}
 		for i, h := range headers {
-			f.SetCellValue(s.name, string(rune('A'+i))+"1", h)
+			colName, err := headerColumnName(i)
+			if err != nil {
+				return nil, "", err
+			}
+			if err := f.SetCellValue(s.name, colName+"1", h); err != nil {
+				return nil, "", err
+			}
 		}
 		for rowIdx, r := range s.rows {
 			row := strconv.Itoa(rowIdx + 2)
-			f.SetCellValue(s.name, "A"+row, r.Name)
-			f.SetCellValue(s.name, "B"+row, r.Grade)
-			f.SetCellValue(s.name, "C"+row, r.School)
-			f.SetCellValue(s.name, "D"+row, convert.GroupCvtChinese(r.Group))
-			f.SetCellValue(s.name, "E"+row, r.Gender)
-			f.SetCellValue(s.name, "F"+row, r.Major)
-			f.SetCellValue(s.name, "G"+row, r.Phone)
-			f.SetCellValue(s.name, "H"+row, r.QQ)
-			f.SetCellValue(s.name, "I"+row, r.FormID)
-			f.SetCellValue(s.name, "J"+row, r.AdmissionStatus)
-			f.SetCellValue(s.name, "K"+row, r.Understanding)
-			f.SetCellValue(s.name, "L"+row, r.Reason)
-			f.SetCellValue(s.name, "M"+row, r.SelfIntro)
-			f.SetCellValue(s.name, "N"+row, r.ExtraQuestion)
-			f.SetCellValue(s.name, "O"+row, r.InterviewComment)
+			values := []interface{}{
+				r.Name, r.Grade, r.School, convert.GroupCvtChinese(r.Group), r.Gender,
+				r.Major, r.Phone, r.QQ, r.FormID, r.AdmissionStatus, r.Understanding,
+				r.Reason, r.SelfIntro, r.ExtraQuestion, r.InterviewComment,
+			}
+			for colIdx, value := range values {
+				colName, err := headerColumnName(colIdx)
+				if err != nil {
+					return nil, "", err
+				}
+				if err := f.SetCellValue(s.name, colName+row, value); err != nil {
+					return nil, "", err
+				}
+			}
 		}
 	}
 
@@ -96,6 +106,11 @@ func (l *ExportReviewExcelLogic) ExportReviewExcel(req *types.ExportReviewExcelR
 	}
 	fileName := fmt.Sprintf("review_%d_%s.xlsx", time.Now().Unix(), uuid.New().String())
 	return buf, fileName, nil
+}
+
+// headerColumnName 返回 Excel 列名（A..Z, AA..），避免超过 26 列时列名非法。
+func headerColumnName(zeroBasedIndex int) (string, error) {
+	return excelize.ColumnNumberToName(zeroBasedIndex + 1)
 }
 
 // groupNames 是导出按组拆 sheet 时的固定顺序与中文表名。
