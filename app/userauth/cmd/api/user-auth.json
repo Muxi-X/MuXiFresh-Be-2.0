@@ -467,9 +467,7 @@
       "title": "SendEmailCodeReq",
       "required": [
         "email",
-        "type",
-        "image_id",
-        "verify_code"
+        "type"
       ]
     },
     "SendEmailCodeResp": {

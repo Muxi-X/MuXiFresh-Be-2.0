@@ -19,8 +19,9 @@ import (
 func TestSendVerificationCodeHandlerQuotaReturns429(t *testing.T) {
 	server := miniredis.RunT(t)
 	cfg := config.Config{
-		EmailCodeExpired: 10,
-		CaptchaConf:      &config.CaptchaConf{},
+		EmailCodeExpired:       10,
+		CaptchaConf:            &config.CaptchaConf{},
+		EnforceSendCodeCaptcha: true,
 	}
 	queue := mailer.NewWithSender(10, 2, func(mailbox, typ, code string, expireMinutes int) error { return nil })
 	t.Cleanup(queue.Close)

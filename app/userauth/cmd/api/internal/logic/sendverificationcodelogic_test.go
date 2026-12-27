@@ -19,12 +19,17 @@ import (
 )
 
 func newSendVerificationCodeLogic(t *testing.T, queue *mailer.Mailer) (*SendVerificationCodeLogic, *miniredis.Miniredis) {
+	return newSendVerificationCodeLogicWithEnforce(t, queue, true)
+}
+
+func newSendVerificationCodeLogicWithEnforce(t *testing.T, queue *mailer.Mailer, enforce bool) (*SendVerificationCodeLogic, *miniredis.Miniredis) {
 	t.Helper()
 
 	server := miniredis.RunT(t)
 	cfg := config.Config{
-		EmailCodeExpired: 10,
-		CaptchaConf:      &config.CaptchaConf{},
+		EmailCodeExpired:       10,
+		CaptchaConf:            &config.CaptchaConf{},
+		EnforceSendCodeCaptcha: enforce,
 	}
 	svcCtx := &svc.ServiceContext{
 		Config:      cfg,
@@ -277,5 +282,25 @@ func TestSendVerificationCodeCaptchaSingleFieldAndStoreError(t *testing.T) {
 	}
 	if server.Exists(globalKey.Register + "user@example.com") {
 		t.Fatal("verification code must not be stored when captcha store fails")
+	}
+}
+
+func TestSendVerificationCodeSkipsCaptchaWhenNotEnforced(t *testing.T) {
+	queue := mailer.NewWithSender(10, 2, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, server := newSendVerificationCodeLogicWithEnforce(t, queue, false)
+	verifyCaptcha = func(id, answer string) (bool, error) {
+		t.Fatal("captcha must not be verified when enforcement is disabled")
+		return false, nil
+	}
+	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "legacy@example.com",
+		Type:  globalKey.Register,
+	}); err != nil {
+		t.Fatalf("legacy request without captcha should succeed when disabled, got %v", err)
+	}
+	if !server.Exists(globalKey.Register + "legacy@example.com") {
+		t.Fatal("verification code should be stored for legacy request")
 	}
 }

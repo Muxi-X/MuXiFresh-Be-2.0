@@ -42,18 +42,21 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	if err != nil {
 		return nil, err
 	}
-	// 发码前强制校验图形验证码，防止脚本绕过前端直接刷接口。
-	// 空 id/空答案必须直接拒绝，不能依赖验证码库对空 key 的比较结果。
-	if strings.TrimSpace(req.ImageID) == "" || strings.TrimSpace(req.VerifyCode) == "" {
-		return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
-	}
-	captchaOK, err := verifyCaptcha(req.ImageID, req.VerifyCode)
-	if err != nil {
-		l.Errorf("verify captcha for %s failed: %v", email, err)
-		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
-	}
-	if !captchaOK {
-		return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
+	// 图形验证码强制校验由配置开关控制：前端 #51 适配前默认关闭，保留旧客户端
+	// 只传 email/type 的兼容性；开启后空 id/空答案必须直接拒绝，不能依赖验证码库
+	// 对空 key 的比较结果。
+	if l.svcCtx.Config.EnforceSendCodeCaptcha {
+		if strings.TrimSpace(req.ImageID) == "" || strings.TrimSpace(req.VerifyCode) == "" {
+			return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
+		}
+		captchaOK, err := verifyCaptcha(req.ImageID, req.VerifyCode)
+		if err != nil {
+			l.Errorf("verify captcha for %s failed: %v", email, err)
+			return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
+		}
+		if !captchaOK {
+			return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
+		}
 	}
 	// 实际发码配额按邮箱统计，放在参数/图形验证码校验之后，避免失败尝试消耗正常额度。
 	allowed, quotaToken, err := code.TakeSendCodeQuota(l.ctx, email)
