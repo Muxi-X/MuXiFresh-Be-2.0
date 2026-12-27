@@ -13,12 +13,14 @@ import (
 	"MuXiFresh-Be-2.0/common/tool"
 
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 type fakeRegisterUserInfoModel struct {
 	model.UserInfoModel
-	insertFn func(ctx context.Context, data *model.UserInfo) error
-	deleteFn func(ctx context.Context, id string) (int64, error)
+	insertFn    func(ctx context.Context, data *model.UserInfo) error
+	deleteFn    func(ctx context.Context, id string) (int64, error)
+	findByEmail func(ctx context.Context, email string) (*model.UserInfo, error)
 }
 
 func (f *fakeRegisterUserInfoModel) Insert(ctx context.Context, data *model.UserInfo) error {
@@ -27,6 +29,13 @@ func (f *fakeRegisterUserInfoModel) Insert(ctx context.Context, data *model.User
 
 func (f *fakeRegisterUserInfoModel) Delete(ctx context.Context, id string) (int64, error) {
 	return f.deleteFn(ctx, id)
+}
+
+func (f *fakeRegisterUserInfoModel) FindByEmail(ctx context.Context, email string) (*model.UserInfo, error) {
+	if f.findByEmail != nil {
+		return f.findByEmail(ctx, email)
+	}
+	return nil, model.ErrNotFound
 }
 
 type fakeRegisterUserAuthModel struct {
@@ -427,5 +436,80 @@ func TestRegisterV2KeepsUserInfoWhenUserAuthLookupFails(t *testing.T) {
 	}
 	if userInfoDeleted || userAuthDeleted {
 		t.Fatalf("must not delete on uncertain lookup, userinfo=%v userauth=%v", userInfoDeleted, userAuthDeleted)
+	}
+}
+
+func TestRegisterV2ResumesOrphanUserInfo(t *testing.T) {
+	dupErr := mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000}}}
+	existingID := primitive.NewObjectID()
+	var stored *model.UserAuth
+	svcCtx := &svc.ServiceContext{
+		Config: config.Config{},
+		UserInfoClient: &fakeRegisterUserInfoModel{
+			insertFn: func(ctx context.Context, data *model.UserInfo) error { return dupErr },
+			findByEmail: func(ctx context.Context, email string) (*model.UserInfo, error) {
+				return &model.UserInfo{ID: existingID, Email: email}, nil
+			},
+			deleteFn: func(ctx context.Context, id string) (int64, error) { return 0, nil },
+		},
+		UserAuthClient: &fakeRegisterUserAuthModel{
+			findFn: func(ctx context.Context, id primitive.ObjectID) (*model.UserAuth, error) {
+				if id != existingID {
+					t.Fatalf("unexpected userInfoID %v", id)
+				}
+				return nil, model.ErrNotFound
+			},
+			insertFn: func(ctx context.Context, data *model.UserAuth) error {
+				stored = data
+				return nil
+			},
+		},
+	}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+	resp, err := l.RegisterV2(&pb.RegisterDataReq{Email: "orphan@example.com", Password: "new-pass"})
+	if err != nil {
+		t.Fatalf("orphan userinfo should resume registration, got %v", err)
+	}
+	if resp == nil || resp.ID != existingID.String()[10:34] {
+		t.Fatalf("unexpected resumed response: %v", resp)
+	}
+	if stored == nil || stored.UserInfoID != existingID {
+		t.Fatalf("expected userauth insert bound to existing userinfo, got %+v", stored)
+	}
+	match, needsUpgrade, err := tool.VerifyPassword(stored.Password, "new-pass")
+	if err != nil || !match || needsUpgrade {
+		t.Fatalf("expected bcrypt hash on resumed registration, match=%v upgrade=%v err=%v", match, needsUpgrade, err)
+	}
+}
+
+func TestRegisterV2DoesNotResumeWhenUserAuthExists(t *testing.T) {
+	dupErr := mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000}}}
+	existingID := primitive.NewObjectID()
+	authInserted := false
+	svcCtx := &svc.ServiceContext{
+		Config: config.Config{},
+		UserInfoClient: &fakeRegisterUserInfoModel{
+			insertFn: func(ctx context.Context, data *model.UserInfo) error { return dupErr },
+			findByEmail: func(ctx context.Context, email string) (*model.UserInfo, error) {
+				return &model.UserInfo{ID: existingID, Email: email}, nil
+			},
+			deleteFn: func(ctx context.Context, id string) (int64, error) { return 0, nil },
+		},
+		UserAuthClient: &fakeRegisterUserAuthModel{
+			findFn: func(ctx context.Context, id primitive.ObjectID) (*model.UserAuth, error) {
+				return &model.UserAuth{ID: primitive.NewObjectID(), UserInfoID: existingID}, nil
+			},
+			insertFn: func(ctx context.Context, data *model.UserAuth) error {
+				authInserted = true
+				return nil
+			},
+		},
+	}
+	l := NewRegisterLogic(context.Background(), svcCtx)
+	if _, err := l.RegisterV2(&pb.RegisterDataReq{Email: "registered@example.com", Password: "p"}); err == nil {
+		t.Fatal("expected already registered error")
+	}
+	if authInserted {
+		t.Fatal("must not insert duplicate userauth for existing account")
 	}
 }

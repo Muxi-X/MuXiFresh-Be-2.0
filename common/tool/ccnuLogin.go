@@ -103,8 +103,11 @@ func ccnuLoginWithBase(ctx context.Context, baseURL, studentID, password string)
 		return false, fmt.Errorf("submit cas login: %w", err)
 	}
 	defer resp.Body.Close()
-	// 丢弃响应体避免连接泄漏，同时保留状态码与 Location 做判定。
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, ccnuMaxBodyBytes))
+	// 丢弃响应体避免连接泄漏，同时保留状态码与 Location 做判定；响应体截断
+	// 属于网络异常，必须返回 error 而不是误报密码错误。
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, ccnuMaxBodyBytes)); err != nil {
+		return false, fmt.Errorf("drain cas login response: %w", err)
+	}
 	switch resp.StatusCode {
 	case http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect:
 		return isCasLoginSuccess(resp, postURL), nil

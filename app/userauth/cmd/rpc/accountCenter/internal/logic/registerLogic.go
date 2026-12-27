@@ -57,6 +57,15 @@ func (l *RegisterLogic) createAccount(email, storedPassword string) (*pb.Registe
 	}
 	if err := l.svcCtx.UserInfoClient.Insert(l.ctx, userInfo); err != nil {
 		if model.IsDuplicateKey(err) {
+			// 若上一次注册在不确定失败后保留了无 userauth 的 userinfo，则用本次
+			// 已验证的邮箱验证码与密码完成续写，避免邮箱被永久占住。
+			resumed, isResumed, resumeErr := l.resumeOrphanRegistration(email, storedPassword)
+			if resumeErr != nil {
+				return nil, resumeErr
+			}
+			if isResumed {
+				return resumed, nil
+			}
 			return nil, xerr.NewErrCode(xerr.EMAIL_REGISTERED_ERROR)
 		}
 		return nil, err
@@ -78,6 +87,40 @@ func (l *RegisterLogic) createAccount(email, storedPassword string) (*pb.Registe
 		return l.recoverUncertainUserAuth(userInfo.ID, email, storedPassword, authErr)
 	}
 	return registerResp(userInfo.ID), nil
+}
+
+// resumeOrphanRegistration 在 userinfo 已存在同邮箱时尝试续写缺失的 userauth。
+// 只有 userinfo 无对应 userauth（上次不确定失败的保留行）且本次请求已通过验证码
+// 校验时才继续；已有 userauth 的正常账号仍返回已注册。
+func (l *RegisterLogic) resumeOrphanRegistration(email, storedPassword string) (*pb.RegisterDataResp, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	existing, err := l.svcCtx.UserInfoClient.FindByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if _, authErr := l.svcCtx.UserAuthClient.FindOneByUserId(ctx, existing.ID); authErr == nil {
+		return nil, false, nil
+	} else if !errors.Is(authErr, model.ErrNotFound) {
+		return nil, false, authErr
+	}
+	if err := l.svcCtx.UserAuthClient.Insert(ctx, &model.UserAuth{
+		Email:      email,
+		Password:   storedPassword,
+		UserInfoID: existing.ID,
+		UpdateAt:   time.Now(),
+		CreateAt:   time.Now(),
+	}); err != nil {
+		if model.IsDuplicateKey(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return registerResp(existing.ID), true, nil
 }
 
 func registerResp(id primitive.ObjectID) *pb.RegisterDataResp {

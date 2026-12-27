@@ -137,3 +137,27 @@ func TestCCNULoginReturnsErrorOnServerFailureStatus(t *testing.T) {
 		t.Fatalf("5xx must return error, ok=%v err=%v", ok, err)
 	}
 }
+
+func TestCCNULoginReturnsErrorOnTruncatedPostBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(ccnuLoginTestPage))
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("hijacker not supported")
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			t.Fatalf("hijack: %v", err)
+		}
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	defer server.Close()
+	if ok, err := ccnuLoginWithBase(context.Background(), server.URL, "20240001", "pw"); err == nil || ok {
+		t.Fatalf("truncated response body must return error, ok=%v err=%v", ok, err)
+	}
+}
