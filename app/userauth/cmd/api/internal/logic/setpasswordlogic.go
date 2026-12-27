@@ -6,8 +6,6 @@ import (
 	"MuXiFresh-Be-2.0/common/tool"
 	"MuXiFresh-Be-2.0/common/xerr"
 	"context"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/types"
@@ -42,18 +40,12 @@ func (l *SetPasswordLogic) SetPassword(req *types.SetPasswordReq) (resp *types.S
 			Password: tool.EncryptedPasswordMD5(req.Password),
 		})
 	}
-	var setPasswordResp *accountcenterclient.SetPasswordResp
-	if legacyRPCModeActive("setpassword") {
+	setPasswordResp, err := l.svcCtx.AccountCenterClient.SetPasswordV2(l.ctx, &accountcenterclient.SetPasswordReq{
+		Email:    email,
+		Password: req.Password,
+	})
+	if shouldFallbackToLegacy(err) {
 		setPasswordResp, err = legacySetPassword()
-	} else {
-		setPasswordResp, err = l.svcCtx.AccountCenterClient.SetPasswordV2(l.ctx, &accountcenterclient.SetPasswordReq{
-			Email:    email,
-			Password: req.Password,
-		})
-		if status.Code(err) == codes.Unimplemented {
-			markLegacyRPCMode("setpassword")
-			setPasswordResp, err = legacySetPassword()
-		}
 	}
 	if err != nil {
 		return nil, err

@@ -217,7 +217,6 @@ func TestSetEmailRestoresCodeWhenRPCFailsThenRetries(t *testing.T) {
 }
 
 func TestRegisterUsesV2AndFallsBackToLegacyMD5(t *testing.T) {
-	resetLegacyRPCModesForTest()
 	restores := stubRegisterSeams(t, true)
 
 	client := &fakeAccountCenter{}
@@ -230,7 +229,6 @@ func TestRegisterUsesV2AndFallsBackToLegacyMD5(t *testing.T) {
 	}
 
 	// 命中尚未升级的旧 RPC 时降级到旧 Register，但只能发送 MD5 摘要，不能发明文。
-	resetLegacyRPCModesForTest()
 	client = &fakeAccountCenter{registerV2Err: status.Error(codes.Unimplemented, "unknown method")}
 	l = NewRegisterLogic(context.Background(), registerServiceContext(client))
 	if _, err := l.Register(&types.RegisterReq{Email: "old@example.com", Password: "pw", VerifyCode: "ABCDEF"}); err != nil {

@@ -29,7 +29,6 @@ func TestSetPasswordUsesV2Plaintext(t *testing.T) {
 }
 
 func TestSetPasswordFallsBackToLegacyMD5(t *testing.T) {
-	resetLegacyRPCModesForTest()
 	client := &fakeAccountCenter{setPasswordV2Err: status.Error(codes.Unimplemented, "unknown method")}
 	l := NewSetPasswordLogic(context.Background(), registerServiceContext(client))
 	l.ctx = context.WithValue(context.Background(), ctxData.CtxKeyJwtEmail, "user@example.com")

@@ -31,7 +31,10 @@ func EnsureAccountIndexes(url, db string) error {
 	// 多篇空串会撞唯一索引导致启动失败，因此先清理空值并显式检测重复非空学号。
 	userInfo := client.Database(db).Collection("userinfo")
 	if _, err := userInfo.UpdateMany(ctx,
-		bson.M{"$or": bson.A{bson.M{"student_id": ""}, bson.M{"student_id": nil}}},
+		bson.M{"$or": bson.A{
+			bson.M{"student_id": ""},
+			bson.M{"student_id": bson.M{"$type": "null"}},
+		}},
 		bson.M{"$unset": bson.M{"student_id": ""}},
 	); err != nil {
 		return fmt.Errorf("unset empty student_id: %w", err)
