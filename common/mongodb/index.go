@@ -94,8 +94,25 @@ func EnsureIndex(ctx context.Context, client *mongo.Client, db string, spec Inde
 // DropIndexByKey 按名删除索引，但仅当其键与 want 完全一致（含顺序）时才删；
 // 名字命中而键不同（可能被他人复用该名）不擅自删除，仅记日志。
 func DropIndexByKey(ctx context.Context, client *mongo.Client, db, collection, name string, want bson.D) error {
-	coll := client.Database(db).Collection(collection)
+	return dropIndex(ctx, client, db, collection, name, func(info *indexInfo) bool {
+		if !keysMatch(info.Key, want) {
+			logx.Errorf("index %s on %s has unexpected keys %v, skip drop", name, collection, info.Key)
+			return false
+		}
+		return true
+	})
+}
 
+// DropIndexIfNotMatching 仅清理同键但约束过时的历史索引。
+// EnsureIndex 可能正是按这个历史名称命中目标定义，此时必须保留。
+func DropIndexIfNotMatching(ctx context.Context, client *mongo.Client, db, name string, want IndexSpec) error {
+	return dropIndex(ctx, client, db, want.Collection, name, func(info *indexInfo) bool {
+		return keysMatch(info.Key, want.Keys) && !indexMatches(info, want)
+	})
+}
+
+func dropIndex(ctx context.Context, client *mongo.Client, db, collection, name string, shouldDrop func(*indexInfo) bool) error {
+	coll := client.Database(db).Collection(collection)
 	info, err := findIndexByName(ctx, coll, name)
 	if err != nil {
 		return fmt.Errorf("list index %s: %w", name, err)
@@ -103,8 +120,9 @@ func DropIndexByKey(ctx context.Context, client *mongo.Client, db, collection, n
 	if info == nil {
 		return nil
 	}
-	if !keysMatch(info.Key, want) {
-		logx.Errorf("index %s has unexpected keys %v, skip drop", name, info.Key)
+	if !shouldDrop(info) {
+		logx.Infof("index %s on %s retained (key=%v unique=%v sparse=%v partial=%v), skip drop",
+			name, collection, info.Key, info.Unique, info.Sparse, info.PartialFilterExpression)
 		return nil
 	}
 	if _, err := coll.Indexes().DropOne(ctx, name); err != nil {

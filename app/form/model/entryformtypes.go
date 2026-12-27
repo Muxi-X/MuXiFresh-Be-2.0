@@ -7,8 +7,9 @@ import (
 )
 
 type EntryForm struct {
-	ID     primitive.ObjectID `bson:"_id,omitempty" json:"id,omitempty"`
-	UserId primitive.ObjectID `bson:"user_id,omitempty" json:"user_id,omitempty"`
+	ID              primitive.ObjectID `bson:"_id,omitempty" json:"id,omitempty"`
+	UserId          primitive.ObjectID `bson:"user_id,omitempty" json:"user_id,omitempty"`
+	AdmissionStatus string             `bson:"admission_status,omitempty" json:"admission_status,omitempty"`
 	// Cycle 标识报名所属届次（如 2026autumn）。同一用户每个届次至多一份表，
 	// 往届表在重报时保留，见 CycleOf / FindOneByUserId。
 	Cycle         string `bson:"cycle,omitempty" json:"cycle,omitempty"`
@@ -22,6 +23,8 @@ type EntryForm struct {
 	Knowledge     string `bson:"knowledge,omitempty" json:"knowledge,omitempty"`
 	SelfIntro     string `bson:"selfIntro,omitempty" json:"selfIntro,omitempty"`
 	ExtraQuestion string `bson:"extraQuestion,omitempty" json:"extraQuestion,omitempty"`
+	// SubmitRev 只在提交或复用表单时递增，与面评版本独立。
+	SubmitRev int64 `bson:"submit_rev,omitempty" json:"-"`
 	// InterviewComment 是管理员填写的面评 markdown 正文。仅审阅侧读写，
 	// 不进入候选人可见的报名表响应（见 form/rpc CheckForm）。
 	InterviewComment string `bson:"interviewComment,omitempty" json:"interviewComment,omitempty"`

@@ -26,11 +26,11 @@ func (f *fakeFormUserInfoModel) FindOne(ctx context.Context, id string) (*usermo
 	return f.findOneFn(ctx, id)
 }
 
-func (f *fakeFormUserInfoModel) Update(ctx context.Context, data *usermodel.UserInfo) (*mongo.UpdateResult, error) {
+func (f *fakeFormUserInfoModel) UpdateFormAndScheduleByID(ctx context.Context, id, fid, sid primitive.ObjectID) (*mongo.UpdateResult, error) {
 	if f.updateFn == nil {
 		return &mongo.UpdateResult{MatchedCount: 1}, nil
 	}
-	return f.updateFn(ctx, data)
+	return f.updateFn(ctx, &usermodel.UserInfo{ID: id, EntryFormID: fid, ScheduleID: sid})
 }
 
 type fakeFormClient struct {

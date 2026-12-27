@@ -32,7 +32,7 @@ func (f *fakeSubmissionModel) Update(ctx context.Context, data *taskmodel.Submis
 	if f.updateFn != nil {
 		return f.updateFn(ctx, data)
 	}
-	return &mongo.UpdateResult{}, nil
+	return &mongo.UpdateResult{MatchedCount: 1}, nil
 }
 
 type fakeUserInfoModel struct {

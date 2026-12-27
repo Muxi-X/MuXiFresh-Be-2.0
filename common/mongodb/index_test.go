@@ -1,9 +1,11 @@
 package mongodb
 
 import (
+	"context"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 )
 
 func TestKeysMatch(t *testing.T) {
@@ -136,5 +138,46 @@ func TestIndexMatches_SparseAndPartial(t *testing.T) {
 	sparseSpec.Sparse = true
 	if !indexMatches(sparse, sparseSpec) {
 		t.Error("sparse index should match a sparse spec")
+	}
+}
+
+func TestShouldDropLegacyEmailIndex(t *testing.T) {
+	key := bson.D{{Key: "email", Value: 1}}
+	want := IndexSpec{Collection: "userinfo", Name: "userinfo_email_unique", Keys: key, Unique: true, Sparse: true}
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	defer mt.Close()
+	for _, tc := range []struct {
+		name string
+		info indexInfo
+		drop bool
+	}{
+		{"已满足约束", indexInfo{Key: key, Unique: true, Sparse: true}, false},
+		{"旧版非 sparse", indexInfo{Key: key, Unique: true}, true},
+		{"非唯一", indexInfo{Key: key, Sparse: true}, true},
+		{"partial", indexInfo{Key: key, Unique: true, Sparse: true, PartialFilterExpression: bson.M{"email": bson.M{"$exists": true}}}, true},
+		{"同名异键", indexInfo{Key: bson.D{{Key: "other", Value: 1}}}, false},
+	} {
+		tc.info.Name = "email_1"
+		mt.Run(tc.name, func(mt *mtest.T) {
+			doc := bson.D{
+				{Key: "name", Value: tc.info.Name}, {Key: "key", Value: tc.info.Key},
+				{Key: "unique", Value: tc.info.Unique}, {Key: "sparse", Value: tc.info.Sparse},
+			}
+			if tc.info.PartialFilterExpression != nil {
+				doc = append(doc, bson.E{Key: "partialFilterExpression", Value: tc.info.PartialFilterExpression})
+			}
+			mt.AddMockResponses(mtest.CreateCursorResponse(0, mt.DB.Name()+".userinfo", mtest.FirstBatch, doc), mtest.CreateSuccessResponse())
+			if err := DropIndexIfNotMatching(context.Background(), mt.Client, mt.DB.Name(), "email_1", want); err != nil {
+				mt.Fatal(err)
+			}
+			events := mt.GetAllStartedEvents()
+			if len(events) == 0 || events[0].CommandName != "listIndexes" {
+				mt.Fatal("expected index lookup")
+			}
+			dropped := len(events) == 2 && events[1].CommandName == "dropIndexes" && events[1].Command.Lookup("index").StringValue() == "email_1"
+			if dropped != tc.drop || (!tc.drop && len(events) != 1) {
+				mt.Fatalf("drop = %v, want %v, events=%v", dropped, tc.drop, events)
+			}
+		})
 	}
 }

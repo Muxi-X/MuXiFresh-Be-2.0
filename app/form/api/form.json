@@ -16,7 +16,7 @@
     "application/json"
   ],
   "paths": {
-    "api/v2/form": {
+    "/api/v2/form": {
       "post": {
         "summary": "创建表",
         "operationId": "CreateForm",
@@ -31,7 +31,6 @@
         "parameters": [
           {
             "name": "body",
-            "description": "提交报名表",
             "in": "body",
             "required": true,
             "schema": {
@@ -39,7 +38,6 @@
             }
           }
         ],
-        "requestBody": {},
         "tags": [
           "form-api"
         ]
@@ -58,7 +56,6 @@
         "parameters": [
           {
             "name": "body",
-            "description": "提交报名表",
             "in": "body",
             "required": true,
             "schema": {
@@ -66,13 +63,12 @@
             }
           }
         ],
-        "requestBody": {},
         "tags": [
           "form-api"
         ]
       }
     },
-    "api/v2/form/judge": {
+    "/api/v2/form/judge": {
       "get": {
         "summary": "判断身份",
         "operationId": "JudgeUser",
@@ -84,21 +80,13 @@
             }
           }
         },
-        "parameters": [
-          {
-            "name": "token",
-            "in": "query",
-            "required": true,
-            "type": "string"
-          }
-        ],
-        "requestBody": {},
+        "parameters": [],
         "tags": [
           "form-api"
         ]
       }
     },
-    "api/v2/form/view": {
+    "/api/v2/form/view": {
       "get": {
         "summary": "查看表",
         "operationId": "CheckForm",
@@ -112,19 +100,63 @@
         },
         "parameters": [
           {
-            "name": "token",
-            "in": "query",
-            "required": true,
-            "type": "string"
-          },
-          {
             "name": "entry_form_id",
             "in": "query",
             "required": true,
             "type": "string"
           }
         ],
-        "requestBody": {},
+        "tags": [
+          "form-api"
+        ]
+      }
+    },
+    "/api/v2/recruit/deadline": {
+      "get": {
+        "summary": "查询报名截止时间",
+        "operationId": "GetRecruitDeadline",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetRecruitDeadlineResp"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "cycle",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "form-api"
+        ],
+        "security": []
+      },
+      "put": {
+        "summary": "设置报名截止时间",
+        "operationId": "SetRecruitDeadline",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetRecruitDeadlineResp"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SetRecruitDeadlineReq"
+            }
+          }
+        ],
         "tags": [
           "form-api"
         ]
@@ -132,35 +164,13 @@
     }
   },
   "definitions": {
-    "CheckReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "entry_form_id": {
-          "type": "string"
-        }
-      },
-      "title": "CheckReq",
-      "required": [
-        "token",
-        "entry_form_id"
-      ]
-    },
     "CheckResp": {
       "type": "object",
       "properties": {
+        "form_id": {
+          "type": "string"
+        },
         "avatar": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "stu_number": {
-          "type": "string"
-        },
-        "school": {
           "type": "string"
         },
         "major": {
@@ -170,12 +180,6 @@
           "type": "string"
         },
         "gender": {
-          "type": "string"
-        },
-        "email": {
-          "type": "string"
-        },
-        "qq": {
           "type": "string"
         },
         "phone": {
@@ -199,33 +203,17 @@
       },
       "title": "CheckResp",
       "required": [
+        "form_id",
         "avatar",
-        "name",
-        "stu_number",
-        "school",
         "major",
         "grade",
         "gender",
-        "email",
-        "qq",
         "phone",
         "group",
         "reason",
         "knowledge",
         "self_intro",
         "extra_question"
-      ]
-    },
-    "ClickReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        }
-      },
-      "title": "ClickReq",
-      "required": [
-        "token"
       ]
     },
     "ClickResp": {
@@ -247,25 +235,10 @@
     "CreateReq": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
         "form_id": {
           "type": "string"
         },
-        "user_id": {
-          "type": "string"
-        },
         "avatar": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "stu_number": {
-          "type": "string"
-        },
-        "school": {
           "type": "string"
         },
         "major": {
@@ -277,17 +250,19 @@
         "gender": {
           "type": "string"
         },
-        "email": {
-          "type": "string"
-        },
-        "qq": {
-          "type": "string"
-        },
         "phone": {
           "type": "string"
         },
         "group": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Product",
+            "Design",
+            "Frontend",
+            "Backend",
+            "Android",
+            "Operation"
+          ]
         },
         "reason": {
           "type": "string"
@@ -304,17 +279,10 @@
       },
       "title": "CreateReq",
       "required": [
-        "token",
-        "user_id",
         "avatar",
-        "name",
-        "stu_number",
-        "school",
         "major",
         "grade",
         "gender",
-        "email",
-        "qq",
         "phone",
         "group",
         "reason",
@@ -327,13 +295,75 @@
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "CreateResp",
       "required": [
         "flag"
+      ]
+    },
+    "GetRecruitDeadlineResp": {
+      "type": "object",
+      "properties": {
+        "cycle": {
+          "type": "string"
+        },
+        "deadline": {
+          "type": "string"
+        },
+        "rev": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "title": "GetRecruitDeadlineResp",
+      "required": [
+        "cycle",
+        "deadline",
+        "rev"
+      ]
+    },
+    "SetRecruitDeadlineReq": {
+      "type": "object",
+      "properties": {
+        "cycle": {
+          "type": "string"
+        },
+        "deadline": {
+          "type": "string"
+        },
+        "rev": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        }
+      },
+      "title": "SetRecruitDeadlineReq",
+      "required": [
+        "cycle",
+        "deadline"
+      ]
+    },
+    "SetRecruitDeadlineResp": {
+      "type": "object",
+      "properties": {
+        "cycle": {
+          "type": "string"
+        },
+        "deadline": {
+          "type": "string"
+        },
+        "rev": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "title": "SetRecruitDeadlineResp",
+      "required": [
+        "cycle",
+        "deadline",
+        "rev"
       ]
     }
   },

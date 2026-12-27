@@ -53,9 +53,7 @@ func (l *UpdateFormLogic) UpdateForm(in *pb.CreateReq) (*pb.CreateResp, error) {
 	if err != nil {
 		return nil, err
 	}
-	//form := model.EntryForm{}
-	//copier.Copy(&form,in)
-	updateRet, err := l.svcCtx.FormClient.Update(l.ctx, &model.EntryForm{
+	updateRet, err := l.svcCtx.FormClient.UpdateSubmission(l.ctx, &model.EntryForm{
 		UserId:        u,
 		ID:            f,
 		Avatar:        avatar,
@@ -68,7 +66,6 @@ func (l *UpdateFormLogic) UpdateForm(in *pb.CreateReq) (*pb.CreateResp, error) {
 		Knowledge:     in.Knowledge,
 		SelfIntro:     in.SelfIntro,
 		ExtraQuestion: in.ExtraQuestion,
-		UpdateAt:      time.Now(),
 	})
 	if err != nil {
 		return nil, err

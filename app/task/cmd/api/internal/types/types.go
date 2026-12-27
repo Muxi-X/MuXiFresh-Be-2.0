@@ -22,7 +22,7 @@ type Completion struct {
 	Email   string `json:"email"`
 	Grade   string `json:"grade"`
 	School  string `json:"school"`
-	Status  string `json:"status,options=[yes,no]"`
+	Status  string `json:"status"` // 待审阅、已审阅
 	Version int64  `json:"version"`
 }
 
@@ -93,7 +93,7 @@ type GetMySubmissionStatusReq struct {
 }
 
 type GetMySubmissionStatusResp struct {
-	MySubmissionStatus string `json:"task_status,options=[notSubmitted,submitted,reviewed]"`
+	MySubmissionStatus string `json:"task_status"` // 未提交、已提交、已审阅
 }
 
 type GetSubmissionCommentReq struct {

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"MuXiFresh-Be-2.0/common/nacos"
-	"MuXiFresh-Be-2.0/common/rpcauth"
 	"flag"
 	"fmt"
 
@@ -10,6 +8,8 @@ import (
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/submission/internal/server"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/submission/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/submission/pb"
+	"MuXiFresh-Be-2.0/common/nacos"
+	"MuXiFresh-Be-2.0/common/rpcauth"
 
 	"github.com/zeromicro/go-zero/core/service"
 	"github.com/zeromicro/go-zero/zrpc"
@@ -24,6 +24,9 @@ func main() {
 
 	var c config.Config
 	nacos.MustLoadService("submission", &c, &c.Infra)
+	if err := svc.EnsureSubmissionIndex(c.Infra.MongoDB.URL, c.Infra.MongoDB.DB); err != nil {
+		panic(err)
+	}
 	ctx := svc.NewServiceContext(c)
 
 	s := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {

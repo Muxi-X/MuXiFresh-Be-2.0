@@ -1,16 +1,17 @@
 package logic
 
 import (
+	"context"
+
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/assignment/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/assignment/pb"
 	"MuXiFresh-Be-2.0/app/task/model"
 	"MuXiFresh-Be-2.0/common/globalKey"
 	"MuXiFresh-Be-2.0/common/tool"
-	"context"
-	"github.com/jinzhu/copier"
-	"go.mongodb.org/mongo-driver/bson/primitive"
 
+	"github.com/jinzhu/copier"
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type SetAssignmentLogic struct {
@@ -30,7 +31,12 @@ func NewSetAssignmentLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Set
 func (l *SetAssignmentLogic) SetAssignment(in *pb.SetAssignmentReq) (*pb.SetAssignmentResp, error) {
 
 	assignment := model.Assignment{}
-	copier.Copy(&assignment, in)
+	if err := copier.Copy(&assignment, in); err != nil {
+		return nil, err
+	}
+	if _, err := model.ParseDeadline(assignment.Deadline); err != nil {
+		return nil, err
+	}
 
 	urls, err := tool.ValidateResourceURLs(assignment.Urls)
 	if err != nil {
@@ -40,7 +46,9 @@ func (l *SetAssignmentLogic) SetAssignment(in *pb.SetAssignmentReq) (*pb.SetAssi
 
 	if in.AssignmentID == globalKey.NULL {
 		//布置
-		err = l.svcCtx.AssignmentModelClient.Insert(l.ctx, &assignment)
+		if err := l.svcCtx.AssignmentModelClient.Insert(l.ctx, &assignment); err != nil {
+			return nil, err
+		}
 	} else {
 		//更新
 		assignment.ID, err = primitive.ObjectIDFromHex(in.AssignmentID)
@@ -48,11 +56,13 @@ func (l *SetAssignmentLogic) SetAssignment(in *pb.SetAssignmentReq) (*pb.SetAssi
 			return nil, model.ErrInvalidObjectId
 		}
 
-		_, err = l.svcCtx.AssignmentModelClient.Update(l.ctx, &assignment)
-	}
-
-	if err != nil {
-		return nil, err
+		result, err := l.svcCtx.AssignmentModelClient.Update(l.ctx, &assignment)
+		if err != nil {
+			return nil, err
+		}
+		if result.MatchedCount == 0 {
+			return nil, model.ErrNotFound
+		}
 	}
 
 	return &pb.SetAssignmentResp{

@@ -16,7 +16,48 @@
     "application/json"
   ],
   "paths": {
-    "api/v2/task/assigned/list": {
+    "/api/v2/task/assigned": {
+      "post": {
+        "summary": "布置/修改指定作业(题目)",
+        "operationId": "SetAssignment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetAssignmentResp"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "Product",
+              "Design",
+              "Frontend",
+              "Backend",
+              "Android",
+              "Operation"
+            ]
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SetAssignmentReq"
+            }
+          }
+        ],
+        "tags": [
+          "assigned"
+        ]
+      }
+    },
+    "/api/v2/task/assigned/list": {
       "get": {
         "summary": "获取作业列表(题目)",
         "operationId": "GetAssignmentList",
@@ -30,25 +71,76 @@
         },
         "parameters": [
           {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
-          },
-          {
             "name": "group",
             "in": "query",
             "required": true,
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "Product",
+              "Design",
+              "Frontend",
+              "Backend",
+              "Android",
+              "Operation"
+            ]
           }
         ],
-        "requestBody": {},
         "tags": [
           "assigned"
         ]
       }
     },
-    "api/v2/task/assigned/{id}": {
+    "/api/v2/task/assigned/list/selected": {
+      "get": {
+        "summary": "按组别、年份和学期获取作业列表",
+        "operationId": "GetAssignmentListSelected",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetAssignmentListSelectedResp"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "Product",
+              "Design",
+              "Frontend",
+              "Backend",
+              "Android",
+              "Operation"
+            ]
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": true,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "semester",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "enum": [
+              "autumn",
+              "spring"
+            ]
+          }
+        ],
+        "tags": [
+          "assigned"
+        ]
+      }
+    },
+    "/api/v2/task/assigned/{id}": {
       "get": {
         "summary": "获取指定作业信息(题目)",
         "operationId": "GetAssignmentInfo",
@@ -66,27 +158,20 @@
             "in": "path",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
           }
         ],
-        "requestBody": {},
         "tags": [
           "assigned"
         ]
       },
-      "post": {
-        "summary": "布置/修改指定作业(题目)",
-        "operationId": "SetAssignment",
+      "delete": {
+        "summary": "删除指定作业",
+        "operationId": "DelAssignment",
         "responses": {
           "200": {
             "description": "A successful response.",
             "schema": {
-              "$ref": "#/definitions/SetAssignmentResp"
+              "$ref": "#/definitions/DelAssignmentResp"
             }
           }
         },
@@ -96,23 +181,14 @@
             "in": "path",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/SetAssignmentReq"
-            }
           }
         ],
-        "requestBody": {},
         "tags": [
           "assigned"
         ]
       }
     },
-    "api/v2/task/assigned/{id}/completion": {
+    "/api/v2/task/assigned/{id}/completion": {
       "get": {
         "summary": "查看指定作业所有人完成情况",
         "operationId": "GetAllSubmissionStatus",
@@ -130,28 +206,14 @@
             "in": "path",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "required": true,
-            "type": "integer",
-            "format": "int32"
           }
         ],
-        "requestBody": {},
         "tags": [
           "submitted"
         ]
       }
     },
-    "api/v2/task/assigned/{id}/status": {
+    "/api/v2/task/assigned/{id}/status": {
       "get": {
         "summary": "我的某作业提交状态",
         "operationId": "GetMySubmissionStatus",
@@ -169,21 +231,14 @@
             "in": "path",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
           }
         ],
-        "requestBody": {},
         "tags": [
           "submitted"
         ]
       }
     },
-    "api/v2/task/submitted": {
+    "/api/v2/task/submitted": {
       "post": {
         "summary": "提交/修改作业",
         "operationId": "SetSubmission",
@@ -205,13 +260,41 @@
             }
           }
         ],
-        "requestBody": {},
+        "tags": [
+          "submitted"
+        ]
+      },
+      "get": {
+        "summary": "获取指定的作业提交",
+        "operationId": "GetSubmissionInfo",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetSubmissionInfoResp"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "assigned_task_id",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          }
+        ],
         "tags": [
           "submitted"
         ]
       }
     },
-    "api/v2/task/submitted/comment/{id}": {
+    "/api/v2/task/submitted/comment/{id}": {
       "delete": {
         "summary": "删除指定评论",
         "operationId": "DelSubmissionComment",
@@ -229,57 +312,14 @@
             "in": "path",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/DelSubmissionCommentReq"
-            }
           }
         ],
-        "requestBody": {},
         "tags": [
           "comment"
         ]
       }
     },
-    "api/v2/task/submitted/{id}/comment/reply": {
-      "post": {
-        "summary": "回复指定作业评论",
-        "operationId": "ReplySubmissionComment",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/ReplySubmissionCommentResp"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/ReplySubmissionCommentReq"
-            }
-          }
-        ],
-        "requestBody": {},
-        "tags": [
-          "comment"
-        ]
-      }
-    },
-    "api/v2/task/submitted/{id}/comment": {
+    "/api/v2/task/submitted/{id}/comment": {
       "get": {
         "summary": "获取指定作业的评论",
         "operationId": "GetSubmissionComment",
@@ -297,15 +337,8 @@
             "in": "path",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
           }
         ],
-        "requestBody": {},
         "tags": [
           "comment"
         ]
@@ -337,47 +370,41 @@
             }
           }
         ],
-        "requestBody": {},
         "tags": [
           "comment"
         ]
       }
     },
-    "api/v2/task/submitted/{userID}/{assignedTaskID}": {
-      "get": {
-        "summary": "获取指定的作业提交",
-        "operationId": "GetSubmissionInfo",
+    "/api/v2/task/submitted/{id}/comment/reply": {
+      "post": {
+        "summary": "回复指定作业评论",
+        "operationId": "ReplySubmissionComment",
         "responses": {
           "200": {
             "description": "A successful response.",
             "schema": {
-              "$ref": "#/definitions/GetSubmissionInfoResp"
+              "$ref": "#/definitions/ReplySubmissionCommentResp"
             }
           }
         },
         "parameters": [
           {
-            "name": "userID",
+            "name": "id",
             "in": "path",
             "required": true,
             "type": "string"
           },
           {
-            "name": "assignedTaskID",
-            "in": "path",
+            "name": "body",
+            "in": "body",
             "required": true,
-            "type": "string"
-          },
-          {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
+            "schema": {
+              "$ref": "#/definitions/ReplySubmissionCommentReq"
+            }
           }
         ],
-        "requestBody": {},
         "tags": [
-          "submitted"
+          "comment"
         ]
       }
     }
@@ -386,95 +413,117 @@
     "Comment": {
       "type": "object",
       "properties": {
+        "comment_id": {
+          "type": "string"
+        },
         "avatar": {
           "type": "string"
         },
         "nickname": {
           "type": "string"
         },
+        "name": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
         "content": {
           "type": "string"
+        },
+        "father_id": {
+          "type": "string"
+        },
+        "create_time": {
+          "type": "string"
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Comment"
+          }
         }
       },
       "title": "Comment",
       "required": [
+        "comment_id",
         "avatar",
         "nickname",
-        "content"
+        "name",
+        "group",
+        "content",
+        "father_id",
+        "create_time",
+        "replies"
       ]
     },
     "Completion": {
       "type": "object",
       "properties": {
-        "nickname": {
+        "user_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "avatar": {
+          "type": "string"
+        },
+        "email": {
           "type": "string"
         },
         "grade": {
           "type": "string"
         },
-        "college": {
+        "school": {
           "type": "string"
         },
         "status": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "待审阅",
+            "已审阅"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "format": "int64"
         }
       },
       "title": "Completion",
       "required": [
-        "nickname",
+        "user_id",
+        "name",
+        "avatar",
+        "email",
         "grade",
-        "college",
-        "status"
+        "school",
+        "status",
+        "version"
       ]
     },
-    "DelSubmissionCommentReq": {
+    "DelAssignmentResp": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
+        "flag": {
+          "type": "boolean"
         }
       },
-      "title": "DelSubmissionCommentReq",
+      "title": "DelAssignmentResp",
       "required": [
-        "Authorization",
-        "id"
+        "flag"
       ]
     },
     "DelSubmissionCommentResp": {
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "DelSubmissionCommentResp",
       "required": [
         "flag"
-      ]
-    },
-    "GetAllSubmissionStatusReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "page": {
-          "type": "integer",
-          "format": "int32"
-        }
-      },
-      "title": "GetAllSubmissionStatusReq",
-      "required": [
-        "Authorization",
-        "id",
-        "page"
       ]
     },
     "GetAllSubmissionStatusResp": {
@@ -492,22 +541,6 @@
         "completions"
       ]
     },
-    "GetAssignmentInfoReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        }
-      },
-      "title": "GetAssignmentInfoReq",
-      "required": [
-        "Authorization",
-        "id"
-      ]
-    },
     "GetAssignmentInfoResp": {
       "type": "object",
       "properties": {
@@ -522,29 +555,25 @@
           "items": {
             "type": "string"
           }
+        },
+        "deadline": {
+          "type": "string"
+        },
+        "year": {
+          "type": "string"
+        },
+        "semester": {
+          "type": "string"
         }
       },
       "title": "GetAssignmentInfoResp",
       "required": [
         "title_text",
         "content",
-        "urls"
-      ]
-    },
-    "GetAssignmentListReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "group": {
-          "type": "string"
-        }
-      },
-      "title": "GetAssignmentListReq",
-      "required": [
-        "Authorization",
-        "group"
+        "urls",
+        "deadline",
+        "year",
+        "semester"
       ]
     },
     "GetAssignmentListResp": {
@@ -562,48 +591,36 @@
         "titles"
       ]
     },
-    "GetMySubmissionStatusReq": {
+    "GetAssignmentListSelectedResp": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
+        "titles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Title"
+          }
         }
       },
-      "title": "GetMySubmissionStatusReq",
+      "title": "GetAssignmentListSelectedResp",
       "required": [
-        "Authorization",
-        "id"
+        "titles"
       ]
     },
     "GetMySubmissionStatusResp": {
       "type": "object",
       "properties": {
         "task_status": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "未提交",
+            "已提交",
+            "已审阅"
+          ]
         }
       },
       "title": "GetMySubmissionStatusResp",
       "required": [
         "task_status"
-      ]
-    },
-    "GetSubmissionCommentReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        }
-      },
-      "title": "GetSubmissionCommentReq",
-      "required": [
-        "Authorization",
-        "id"
       ]
     },
     "GetSubmissionCommentResp": {
@@ -621,15 +638,24 @@
         "comments"
       ]
     },
+    "GetSubmissionInfoResp": {
+      "type": "object",
+      "properties": {
+        "submission_infos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SubmissionInfo"
+          }
+        }
+      },
+      "title": "GetSubmissionInfoResp",
+      "required": [
+        "submission_infos"
+      ]
+    },
     "ReplySubmissionCommentReq": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
         "father_id": {
           "type": "string"
         },
@@ -639,8 +665,6 @@
       },
       "title": "ReplySubmissionCommentReq",
       "required": [
-        "Authorization",
-        "id",
         "father_id",
         "content"
       ]
@@ -649,8 +673,7 @@
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "ReplySubmissionCommentResp",
@@ -658,51 +681,10 @@
         "flag"
       ]
     },
-    "GetSubmissionInfoReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "assignedTaskID": {
-          "type": "string"
-        },
-        "userID": {
-          "type": "string"
-        }
-      },
-      "title": "GetSubmissionInfoReq",
-      "required": [
-        "Authorization",
-        "assignedTaskID",
-        "userID"
-      ]
-    },
-    "GetSubmissionInfoResp": {
-      "type": "object",
-      "properties": {
-        "urls": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "title": "GetSubmissionInfoResp",
-      "required": [
-        "urls"
-      ]
-    },
     "SetAssignmentReq": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "group": {
+        "assignedTaskID": {
           "type": "string"
         },
         "title_text": {
@@ -716,23 +698,37 @@
           "items": {
             "type": "string"
           }
+        },
+        "year": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "semester": {
+          "type": "string",
+          "enum": [
+            "autumn",
+            "spring"
+          ]
+        },
+        "deadline": {
+          "type": "string"
         }
       },
       "title": "SetAssignmentReq",
       "required": [
-        "Authorization",
-        "group",
         "title_text",
         "content",
-        "urls"
+        "urls",
+        "year",
+        "semester",
+        "deadline"
       ]
     },
     "SetAssignmentResp": {
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "SetAssignmentResp",
@@ -743,20 +739,12 @@
     "SetSubmissionCommentReq": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
         "content": {
           "type": "string"
         }
       },
       "title": "SetSubmissionCommentReq",
       "required": [
-        "Authorization",
-        "id",
         "content"
       ]
     },
@@ -764,8 +752,7 @@
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "SetSubmissionCommentResp",
@@ -776,9 +763,6 @@
     "SetSubmissionReq": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
         "assignedTaskID": {
           "type": "string"
         },
@@ -791,7 +775,6 @@
       },
       "title": "SetSubmissionReq",
       "required": [
-        "Authorization",
         "urls"
       ]
     },
@@ -799,13 +782,31 @@
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "SetSubmissionResp",
       "required": [
         "flag"
+      ]
+    },
+    "SubmissionInfo": {
+      "type": "object",
+      "properties": {
+        "submission_id": {
+          "type": "string"
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "title": "SubmissionInfo",
+      "required": [
+        "submission_id",
+        "urls"
       ]
     },
     "Title": {

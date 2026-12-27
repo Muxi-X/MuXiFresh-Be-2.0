@@ -31,7 +31,6 @@
         "parameters": [
           {
             "name": "body",
-            "description": "修改我的信息",
             "in": "body",
             "required": true,
             "schema": {
@@ -39,7 +38,6 @@
             }
           }
         ],
-        "requestBody": {},
         "tags": [
           "user"
         ]
@@ -59,19 +57,17 @@
         },
         "parameters": [
           {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
-          },
-          {
             "name": "user_type",
             "in": "query",
             "required": true,
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "super_admin",
+              "admin",
+              "normal"
+            ]
           }
         ],
-        "requestBody": {},
         "tags": [
           "user"
         ]
@@ -95,15 +91,8 @@
             "in": "path",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "Authorization",
-            "in": "query",
-            "required": true,
-            "type": "string"
           }
         ],
-        "requestBody": {},
         "tags": [
           "user"
         ]
@@ -121,15 +110,32 @@
             }
           }
         },
+        "parameters": [],
+        "tags": [
+          "user"
+        ]
+      }
+    },
+    "/api/v2/users/preview": {
+      "get": {
+        "summary": "根据邮箱预览用户信息",
+        "operationId": "PreviewUserByEmail",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/PreviewUserByEmailResp"
+            }
+          }
+        },
         "parameters": [
           {
-            "name": "Authorization",
+            "name": "email",
             "in": "query",
             "required": true,
             "type": "string"
           }
         ],
-        "requestBody": {},
         "tags": [
           "user"
         ]
@@ -150,7 +156,6 @@
         "parameters": [
           {
             "name": "body",
-            "description": "修改用户类型",
             "in": "body",
             "required": true,
             "schema": {
@@ -158,7 +163,6 @@
             }
           }
         ],
-        "requestBody": {},
         "tags": [
           "user"
         ]
@@ -166,22 +170,6 @@
     }
   },
   "definitions": {
-    "GetAdminListReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "user_type": {
-          "type": "string"
-        }
-      },
-      "title": "GetAdminListReq",
-      "required": [
-        "Authorization",
-        "user_type"
-      ]
-    },
     "GetAdminListResp": {
       "type": "object",
       "properties": {
@@ -195,18 +183,6 @@
       "title": "GetAdminListResp",
       "required": [
         "list"
-      ]
-    },
-    "GetMyInfoReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        }
-      },
-      "title": "GetMyInfoReq",
-      "required": [
-        "Authorization"
       ]
     },
     "GetMyInfoResp": {
@@ -224,10 +200,10 @@
         "school": {
           "type": "string"
         },
-        "email": {
+        "group": {
           "type": "string"
         },
-        "group": {
+        "email": {
           "type": "string"
         },
         "student_id": {
@@ -243,26 +219,10 @@
         "nickname",
         "name",
         "school",
-        "email",
         "group",
+        "email",
         "student_id",
         "qq"
-      ]
-    },
-    "GetUserInfoReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        }
-      },
-      "title": "GetUserInfoReq",
-      "required": [
-        "Authorization",
-        "id"
       ]
     },
     "GetUserInfoResp": {
@@ -280,10 +240,10 @@
         "school": {
           "type": "string"
         },
-        "email": {
+        "group": {
           "type": "string"
         },
-        "group": {
+        "email": {
           "type": "string"
         },
         "student_id": {
@@ -299,8 +259,8 @@
         "nickname",
         "name",
         "school",
-        "email",
         "group",
+        "email",
         "student_id",
         "qq"
       ]
@@ -316,25 +276,65 @@
         },
         "nickname": {
           "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
         }
       },
       "title": "One",
       "required": [
         "user_id",
         "avatar",
-        "nickname"
+        "nickname",
+        "name",
+        "email"
       ]
     },
-    "SetUserInfoReq": {
+    "PreviewUserByEmailResp": {
       "type": "object",
       "properties": {
-        "Authorization": {
+        "user_id": {
           "type": "string"
         },
         "avatar": {
           "type": "string"
         },
         "nickname": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "user_type": {
+          "type": "string"
+        }
+      },
+      "title": "PreviewUserByEmailResp",
+      "required": [
+        "user_id",
+        "avatar",
+        "nickname",
+        "name",
+        "email",
+        "user_type"
+      ]
+    },
+    "SetUserInfoReq": {
+      "type": "object",
+      "properties": {
+        "avatar": {
+          "type": "string"
+        },
+        "nickname": {
+          "type": "string"
+        },
+        "name": {
           "type": "string"
         },
         "school": {
@@ -346,9 +346,9 @@
       },
       "title": "SetUserInfoReq",
       "required": [
-        "Authorization",
         "avatar",
         "nickname",
+        "name",
         "school",
         "qq"
       ]
@@ -357,8 +357,7 @@
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "SetUserInfoResp",
@@ -369,19 +368,21 @@
     "SetUserTypeReq": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
         "email": {
           "type": "string"
         },
         "user_type": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "freshman",
+            "normal",
+            "admin",
+            "super_admin"
+          ]
         }
       },
       "title": "SetUserTypeReq",
       "required": [
-        "Authorization",
         "email",
         "user_type"
       ]
@@ -390,8 +391,7 @@
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "SetUserTypeResp",

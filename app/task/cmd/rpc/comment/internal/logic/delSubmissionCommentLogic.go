@@ -6,6 +6,7 @@ import (
 
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/pb"
+	"MuXiFresh-Be-2.0/app/task/model"
 	usermodel "MuXiFresh-Be-2.0/app/userauth/model"
 	"MuXiFresh-Be-2.0/common/globalKey"
 
@@ -55,8 +56,12 @@ func (l *DelSubmissionCommentLogic) DelSubmissionComment(in *pb.DelSubmissionCom
 		}
 	}
 
-	if _, err = l.svcCtx.CommentModel.Delete(l.ctx, in.CommentID); err != nil {
+	deleted, err := l.svcCtx.CommentModel.Delete(l.ctx, in.CommentID)
+	if err != nil {
 		return nil, err
+	}
+	if deleted == 0 {
+		return nil, model.ErrNotFound
 	}
 	return &pb.DelSubmissionCommentResp{
 		Flag: true,

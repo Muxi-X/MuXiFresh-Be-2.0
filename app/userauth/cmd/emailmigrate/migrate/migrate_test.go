@@ -13,6 +13,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
@@ -189,13 +190,23 @@ func TestRun_ResolvesUserauthOnlyDuplicate(t *testing.T) {
 		bson.M{"_id": orphanInfo, "student_id": "S9"},
 	)
 	// userauth 侧：两条同邮箱，其中一条指向无邮箱的 userinfo
+	keepAuth, orphanAuth := oidOld, oidNew
 	mustInsert(t, ua,
-		bson.M{"_id": primitive.NewObjectID(), "userInfoID": keepInfo, "email": "dup@qq.com"},
-		bson.M{"_id": primitive.NewObjectID(), "userInfoID": orphanInfo, "email": "Dup@QQ.com"},
+		bson.M{"_id": keepAuth, "userInfoID": keepInfo, "email": "dup@qq.com"},
+		bson.M{"_id": orphanAuth, "userInfoID": orphanInfo, "email": "dup@QQ.com"},
+		bson.M{"_id": oidSolo, "userInfoID": primitive.NewObjectID(), "email": "dup@QQ.COM"},
 	)
 
 	if err := Run(ctx, client, db, true, &bytes.Buffer{}); err != nil {
 		t.Fatalf("apply: %v", err)
+	}
+	if got, ok := getEmail(t, ua, keepAuth); !ok || got != "dup@qq.com" {
+		t.Fatalf("legal owner lost email: %q", got)
+	}
+	for _, id := range []primitive.ObjectID{orphanAuth, oidSolo} {
+		if _, ok := getEmail(t, ua, id); ok {
+			t.Fatalf("orphan %s still has email", id.Hex())
+		}
 	}
 
 	for _, spec := range []mongodb.IndexSpec{
@@ -296,4 +307,104 @@ func TestRun_DropsLegacyEmailIndex(t *testing.T) {
 		t.Fatal("old email must be unset")
 	}
 	_ = ua
+}
+
+// 不依赖外部 MongoDB，用驱动游标验证原始邮箱、两个 ID 及 keeper 的选择。
+func TestUserauthKeeper(t *testing.T) {
+	older, newer, orphan := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+	cur, err := mongo.NewCursorFromDocuments([]interface{}{
+		bson.M{"_id": oidOld, "userInfoID": newer, "email": "dup@QQ.COM"},
+		bson.M{"_id": oidNew, "userInfoID": older, "email": "dup@qq.com"},
+		bson.M{"_id": oidSolo, "userInfoID": orphan, "email": "dup@Qq.Com"},
+		bson.M{"_id": primitive.NewObjectID(), "userInfoID": older, "email": "Dup@QQ.COM"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := readEmailGroups(context.Background(), cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "dup@qq.com"
+	docs := groups[key]
+	if len(docs) != 3 || docs[0].Email != "dup@QQ.COM" || len(groups["Dup@qq.com"]) != 1 {
+		t.Fatalf("unexpected groups: %+v", groups)
+	}
+	for _, tc := range []struct {
+		owners map[primitive.ObjectID]string
+		want   primitive.ObjectID
+	}{
+		{map[primitive.ObjectID]string{newer: key}, oidOld},
+		{map[primitive.ObjectID]string{newer: key, older: key}, oidOld},
+		{nil, oidSolo},
+	} {
+		got, err := userauthKeeper(docs, key, func(uid primitive.ObjectID) (string, error) { return tc.owners[uid], nil })
+		if err != nil || got != tc.want {
+			t.Fatalf("keeper = %v, %v, want %v", got, err, tc.want)
+		}
+	}
+	// 同一 userinfo 存在多条 userauth 时保留较新的登录记录。
+	sameOwner := []emailDoc{
+		{ID: oidNew, UserInfoID: newer, Email: "dup@qq.com"},
+		{ID: oidOld, UserInfoID: newer, Email: "dup@QQ.COM"},
+	}
+	got, err := userauthKeeper(sameOwner, key, func(uid primitive.ObjectID) (string, error) {
+		if uid == newer {
+			return key, nil
+		}
+		return "", nil
+	})
+	if err != nil || got != oidNew {
+		t.Fatalf("same owner keeper = %v, %v, want %v", got, err, oidNew)
+	}
+}
+
+func TestRun_UnsetsOnlyMatchingRawDomain(t *testing.T) {
+	client, db := testClient(t)
+	ui, ua := client.Database(db).Collection("userinfo"), client.Database(db).Collection("userauth")
+	mustInsert(t, ui, bson.M{"_id": oidOld, "email": "old@qq.com"}, bson.M{"_id": oidNew, "email": "old@QQ.COM"})
+	match, other := primitive.NewObjectID(), primitive.NewObjectID()
+	// userauth 中没有重复组，必须由 userinfo 侧摘除旧账号的登录邮箱。
+	mustInsert(t, ua, bson.M{"_id": match, "userInfoID": oidOld, "email": "old@QQ.COM"},
+		bson.M{"_id": other, "userInfoID": oidOld, "email": "Old@QQ.COM"})
+	if err := Run(context.Background(), client, db, true, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := getEmail(t, ua, match); ok {
+		t.Fatal("uppercase domain was missed")
+	}
+	if email, ok := getEmail(t, ua, other); !ok || email != "Old@qq.com" {
+		t.Fatalf("other email changed: %q", email)
+	}
+}
+
+// 用驱动的 mock deployment 核对实际发出的 find/update，避免只验证分组逻辑。
+func TestUnsetEmailsCommands(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	defer mt.Close()
+	mt.Run("只摘除旧账号下的匹配邮箱", func(mt *mtest.T) {
+		old, match, other := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+		mt.AddMockResponses(
+			mtest.CreateCursorResponse(0, mt.DB.Name()+".userauth", mtest.FirstBatch,
+				bson.D{{Key: "_id", Value: match}, {Key: "userInfoID", Value: old}, {Key: "email", Value: "user@QQ.COM"}},
+				bson.D{{Key: "_id", Value: other}, {Key: "userInfoID", Value: old}, {Key: "email", Value: "User@QQ.COM"}}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}), mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}),
+		)
+		if err := unsetEmails(context.Background(), mt.DB.Collection("userinfo"), mt.DB.Collection("userauth"), old, "user@qq.com", true, &bytes.Buffer{}); err != nil {
+			mt.Fatal(err)
+		}
+		events := mt.GetAllStartedEvents()
+		if len(events) != 3 || events[0].Command.Lookup("filter", "userInfoID").ObjectID() != old {
+			mt.Fatalf("expected lookup by userInfoID and two writes: %v", events)
+		}
+		auth, info := events[1].Command, events[2].Command
+		if auth.Lookup("update").StringValue() != "userauth" || auth.Lookup("updates", "0", "q", "_id").ObjectID() != match ||
+			auth.Lookup("updates", "0", "q", "email").StringValue() != "user@QQ.COM" ||
+			auth.Lookup("updates", "0", "u", "$unset", "email").StringValue() != "" {
+			mt.Fatalf("wrong login email removed: %v", auth)
+		}
+		if info.Lookup("update").StringValue() != "userinfo" || info.Lookup("updates", "0", "q", "_id").ObjectID() != old {
+			mt.Fatalf("wrong userinfo update: %v", info)
+		}
+	})
 }

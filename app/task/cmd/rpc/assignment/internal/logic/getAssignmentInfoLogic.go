@@ -29,6 +29,8 @@ func (l *GetAssignmentInfoLogic) GetAssignmentInfo(in *pb.GetAssignmentInfoReq) 
 		return nil, err
 	}
 	return &pb.GetAssignmentInfoResp{
+		Year:      assignment.Year,
+		Semester:  assignment.Semester,
 		TitleText: assignment.TitleText,
 		Content:   assignment.Content,
 		Urls:      assignment.Urls,

@@ -5,14 +5,13 @@ import (
 	"errors"
 	"time"
 
-	"MuXiFresh-Be-2.0/app/task/model"
-	"MuXiFresh-Be-2.0/common/globalKey"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/pb"
+	"MuXiFresh-Be-2.0/app/task/model"
+	"MuXiFresh-Be-2.0/common/globalKey"
 
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type SetSubmissionCommentLogic struct {
@@ -62,24 +61,32 @@ func (l *SetSubmissionCommentLogic) SetSubmissionComment(in *pb.SetSubmissionCom
 		CreateAt:     time.Now(),
 	}
 
-	if err = l.svcCtx.CommentModel.Insert(l.ctx, comment); err != nil {
+	if err := insertComment(l.ctx, l.svcCtx, comment, callerUserType); err != nil {
 		return nil, err
 	}
-
-	// 管理员评论才更新审阅状态（callerUserType 来自归属校验结果，避免重复查询调用者）
-	if callerUserType == globalKey.Admin || callerUserType == globalKey.SuperAdmin {
-		submission := model.Submission{
-			ID:     submissionId,
-			Status: globalKey.Reviewed,
-		}
-
-		if _, err = l.svcCtx.SubmissionModel.Update(l.ctx, &submission); err != nil {
-			return nil, err
-		}
-
-	}
-
 	return &pb.SetSubmissionCommentResp{
 		Flag: true,
 	}, nil
+}
+
+func insertComment(ctx context.Context, s *svc.ServiceContext, comment *model.Comment, role string) error {
+	if err := s.CommentModel.Insert(ctx, comment); err != nil {
+		return err
+	}
+	if role != globalKey.Admin && role != globalKey.SuperAdmin {
+		return nil
+	}
+	result, err := s.SubmissionModel.Update(ctx, &model.Submission{ID: comment.SubmissionID, Status: globalKey.Reviewed})
+	if err == nil {
+		if result.MatchedCount > 0 {
+			return nil
+		}
+		err = model.ErrNotFound
+	}
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if n, e := s.CommentModel.Delete(rollback, comment.ID.Hex()); e != nil || n == 0 {
+		logx.WithContext(ctx).Errorf("rollback comment %s: deleted=%d err=%v", comment.ID.Hex(), n, e)
+	}
+	return err
 }

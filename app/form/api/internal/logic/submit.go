@@ -12,6 +12,7 @@ import (
 	scheduleModel "MuXiFresh-Be-2.0/app/schedule/model"
 	externalModel "MuXiFresh-Be-2.0/app/userauth/model"
 	"MuXiFresh-Be-2.0/common/ctxData"
+	"MuXiFresh-Be-2.0/common/globalKey"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -109,39 +110,61 @@ func upsertScheduleAndAssociate(ctx context.Context, svcCtx *svc.ServiceContext,
 		return err
 	}
 
-	// UpsertByUserId 的过滤条件排除录取态，故已录取成员在此写不进去（见其注释）
-	_, upsertErr := svcCtx.ScheduleModel.UpsertByUserId(ctx, &scheduleModel.Schedule{
+	data := &scheduleModel.Schedule{
 		UserID:          u,
-		EntryFormStatus: "已提交",
-		AdmissionStatus: "已报名",
-	})
-	if upsertErr != nil && !mongo.IsDuplicateKeyError(upsertErr) {
-		return upsertErr
+		EntryFormStatus: globalKey.Submitted,
+		AdmissionStatus: globalKey.Registered,
+	}
+	res, err := svcCtx.ScheduleModel.UpsertByUserId(ctx, data)
+	if mongo.IsDuplicateKeyError(err) {
+		// 唯一键冲突可能是管理员刚录取了该用户，也可能是另一请求刚插入进度。
+		existing, readErr := svcCtx.ScheduleModel.FindOneByUserId(ctx, userId)
+		if readErr != nil && !errors.Is(readErr, scheduleModel.ErrNotFound) {
+			return readErr
+		}
+		if readErr == nil && isAdmittedStatus(existing.AdmissionStatus) {
+			return errors.New("已是正式成员，无需重复报名")
+		}
+		// 并发插入后不能直接关联读到的 ID。重试以递增版本，或在对方先回滚时重新创建。
+		res, err = svcCtx.ScheduleModel.UpsertByUserId(ctx, data)
+	}
+	if err != nil {
+		return err
 	}
 
-	schedule, err := svcCtx.ScheduleModel.FindOneByUserId(ctx, userId)
-	if err != nil {
-		return err
+	sid, created := res.UpsertedID.(primitive.ObjectID)
+	if !created {
+		schedule, err := svcCtx.ScheduleModel.FindOneByUserId(ctx, userId)
+		if err != nil {
+			return err
+		}
+		sid = schedule.ID
 	}
-	// 命中唯一索引说明过滤未命中：要么该用户已是录取态（管理员在守卫之后设置），
-	// 要么并发请求刚插入。读回状态判别——录取态拒绝并回滚，其余（并发插入）放行。
-	if upsertErr != nil && isAdmittedStatus(schedule.AdmissionStatus) {
-		return errors.New("已是正式成员，无需重复报名")
+	ret, err := svcCtx.UserInfoModelClient.UpdateFormAndScheduleByID(ctx, u, formID, sid)
+	if err == nil && ret.MatchedCount == 0 {
+		err = errors.New("用户信息缺失，报名失败")
 	}
-	ret, err := svcCtx.UserInfoModelClient.Update(ctx, &externalModel.UserInfo{
-		ID:          u,
-		EntryFormID: formID,
-		ScheduleID:  schedule.ID,
-		UpdateAt:    time.Now(),
-	})
-	if err != nil {
-		return err
+	if err != nil && created {
+		rollbackUnassociatedSchedule(ctx, svcCtx, u, sid)
 	}
-	// userinfo 不存在时 Update 静默 no-op（MatchedCount=0），必须显式判断
-	if ret.MatchedCount == 0 {
-		return errors.New("用户信息缺失，报名失败")
+	return err
+}
+
+func rollbackUnassociatedSchedule(ctx context.Context, svcCtx *svc.ServiceContext, uid, sid primitive.ObjectID) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+
+	info, err := svcCtx.UserInfoModelClient.FindOne(rctx, uid.Hex())
+	if err != nil && !errors.Is(err, externalModel.ErrNotFound) {
+		logx.WithContext(ctx).Errorf("schedule rollback check userinfo %s failed, skip delete: %v", uid.Hex(), err)
+		return
 	}
-	return nil
+	if err == nil && info.ScheduleID == sid {
+		return
+	}
+	if _, err := svcCtx.ScheduleModel.DeleteInitialSubmission(rctx, sid, uid); err != nil {
+		logx.WithContext(ctx).Errorf("form submit rollback schedule %s failed: %v", sid.Hex(), err)
+	}
 }
 
 func toRPCReq(userId string, req *types.CreateReq) *entryformclient.CreateReq {
@@ -167,24 +190,21 @@ func withCaller(ctx context.Context, userId string) context.Context {
 // rollbackUnassociatedForm 回滚本次新建的报名表，但仅当它尚未被任何请求关联为
 // 用户的 entry_form_id 时才删除。
 //
-// 并发场景：请求 A 新建表 F 后关联失败；与此同时请求 B 已复用了 F 并把
-// userinfo.entry_form_id 指向 F。若 A 无条件删除 F，B 的关联就会指向不存在的表。
-// 故删除前重新核对：只有当用户的 entry_form_id 仍不是 F（说明无人关联）才删。
-// 补偿脱离请求生命周期：请求超时/客户端断连时 ctx 已取消，用它删除会立即失败。
+// 核对 userinfo 后仍可能有另一请求复用该表，删除时必须同时检查初始提交版本。
 func rollbackUnassociatedForm(ctx context.Context, svcCtx *svc.ServiceContext, userId string, formID primitive.ObjectID) {
-	rctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 
 	userInfo, err := svcCtx.UserInfoModelClient.FindOne(rctx, userId)
-	if err != nil {
+	if err != nil && !errors.Is(err, externalModel.ErrNotFound) {
 		logx.WithContext(ctx).Errorf("form rollback check userinfo %s failed, skip delete: %v", userId, err)
 		return
 	}
-	if !userInfo.EntryFormID.IsZero() && userInfo.EntryFormID == formID {
+	if err == nil && userInfo.EntryFormID == formID {
 		logx.WithContext(ctx).Infof("entry_form %s already associated, skip rollback", formID.Hex())
 		return
 	}
-	if _, err := svcCtx.EntryFormModel.Delete(rctx, formID.Hex()); err != nil {
+	if _, err := svcCtx.EntryFormModel.DeleteIfSubmitRev(rctx, formID, 1); err != nil {
 		logx.WithContext(ctx).Errorf("form submit rollback entry_form %s failed: %v", formID.Hex(), err)
 	}
 }

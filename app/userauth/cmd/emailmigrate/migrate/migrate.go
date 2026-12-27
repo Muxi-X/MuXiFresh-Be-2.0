@@ -15,6 +15,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // Run 治理存量邮箱。apply=false 为 dry-run，只输出计划不改动。
@@ -32,7 +33,7 @@ func Run(ctx context.Context, client *mongo.Client, dbName string, apply bool, o
 	if apply {
 		// 历史遗留的 `email_1`（非 sparse unique）会把多条"无邮箱"记录视作同一
 		// null 而互相冲突，并阻止域名拍平（同值）。治理前必须移除，否则第一次
-		// 写库即 E11000。按名+键精确匹配，不误删其他索引。
+		// 写库即 E11000。若旧名已满足 sparse 唯一约束则保留。
 		if err := dropLegacyEmailIndexes(ctx, client, dbName, out); err != nil {
 			return err
 		}
@@ -65,54 +66,51 @@ func Run(ctx context.Context, client *mongo.Client, dbName string, apply bool, o
 // 新代码会在 accountCenter 启动时创建 sparse 版本，届时"无邮箱"可多条共存。
 func dropLegacyEmailIndexes(ctx context.Context, client *mongo.Client, dbName string, out io.Writer) error {
 	for _, coll := range []string{"userinfo", "userauth"} {
-		if err := mongodb.DropIndexByKey(ctx, client, dbName, coll, "email_1",
-			bson.D{{Key: "email", Value: 1}}); err != nil {
+		if err := mongodb.DropIndexIfNotMatching(ctx, client, dbName, "email_1", mongodb.IndexSpec{
+			Collection: coll, Unique: true, Sparse: true, Keys: bson.D{{Key: "email", Value: 1}},
+		}); err != nil {
 			return fmt.Errorf("删除历史 email_1 索引 %s: %w", coll, err)
 		}
 	}
-	fmt.Fprintln(out, "[index] removed legacy email_1 (if present) on userinfo/userauth")
+	fmt.Fprintln(out, "[index] checked legacy email_1 on userinfo/userauth")
 	return nil
 }
 
-// scanEmailGroups 返回集合中按规范化 email 分组的 account（_id），只含 email 为
-// 非空字符串的文档。
-func scanEmailGroups(ctx context.Context, coll *mongo.Collection) (map[string][]primitive.ObjectID, error) {
-	cur, err := coll.Find(ctx, bson.M{"email": bson.M{"$type": "string"}})
+type emailDoc struct {
+	ID         primitive.ObjectID `bson:"_id"`
+	UserInfoID primitive.ObjectID `bson:"userInfoID"`
+	Email      string             `bson:"email"`
+}
+
+// scanEmailGroups 按规范化邮箱分组，保留原值供摘除时比对。userauth 的 _id 与 userInfoID 各自独立。
+func scanEmailGroups(ctx context.Context, coll *mongo.Collection, filter bson.M) (map[string][]emailDoc, error) {
+	filter["email"] = bson.M{"$type": "string"}
+	cur, err := coll.Find(ctx, filter, options.Find().SetProjection(bson.M{"_id": 1, "userInfoID": 1, "email": 1}))
 	if err != nil {
 		return nil, err
 	}
 	defer cur.Close(ctx)
+	return readEmailGroups(ctx, cur)
+}
 
-	groups := map[string][]primitive.ObjectID{}
+func readEmailGroups(ctx context.Context, cur *mongo.Cursor) (map[string][]emailDoc, error) {
+	groups := map[string][]emailDoc{}
 	for cur.Next(ctx) {
-		var doc struct {
-			ID    primitive.ObjectID `bson:"_id"`
-			Email string             `bson:"email"`
-		}
+		var doc emailDoc
 		if err := cur.Decode(&doc); err != nil {
 			return nil, err
 		}
-		key := tool.NormalizeEmail(doc.Email)
-		if key == "" {
-			continue
+		if key := tool.NormalizeEmail(doc.Email); key != "" {
+			groups[key] = append(groups[key], doc)
 		}
-		groups[key] = append(groups[key], doc.ID)
 	}
-	if err := cur.Err(); err != nil {
-		return nil, err
-	}
-	return groups, nil
-}
-
-// newerFirst 降序排序：ObjectID 越大越新（高位含时间戳），首元素为 keeper。
-func newerFirst(ids []primitive.ObjectID) {
-	sort.Slice(ids, func(i, j int) bool { return ids[i].Hex() > ids[j].Hex() })
+	return groups, cur.Err()
 }
 
 // resolveUserinfoDuplicates 以 userinfo 分组为准收敛重复：keeper 取较新账号；
 // 非 keeper 的学号迁到 keeper 后，先摘 userauth 邮箱、再摘 userinfo 邮箱。
 func resolveUserinfoDuplicates(ctx context.Context, userinfo, userauth *mongo.Collection, apply bool, out io.Writer) error {
-	groups, err := scanEmailGroups(ctx, userinfo)
+	groups, err := scanEmailGroups(ctx, userinfo, bson.M{})
 	if err != nil {
 		return fmt.Errorf("列出 userinfo 邮箱: %w", err)
 	}
@@ -124,19 +122,19 @@ func resolveUserinfoDuplicates(ctx context.Context, userinfo, userauth *mongo.Co
 	sort.Strings(keys)
 
 	for _, key := range keys {
-		ids := groups[key]
-		if len(ids) < 2 {
+		docs := groups[key]
+		if len(docs) < 2 {
 			continue
 		}
-		newerFirst(ids)
-		keeper := ids[0]
-		fmt.Fprintf(out, "[duplicate] userinfo %q count=%d keeper=%s\n", key, len(ids), keeper.Hex())
+		sort.Slice(docs, func(i, j int) bool { return docs[i].ID.Hex() > docs[j].ID.Hex() })
+		keeper := docs[0].ID
+		fmt.Fprintf(out, "[duplicate] userinfo %q count=%d keeper=%s\n", key, len(docs), keeper.Hex())
 
-		for _, old := range ids[1:] {
-			if err := migrateStudentID(ctx, userinfo, keeper, old, apply, out); err != nil {
+		for _, old := range docs[1:] {
+			if err := migrateStudentID(ctx, userinfo, keeper, old.ID, apply, out); err != nil {
 				return err
 			}
-			if err := unsetEmails(ctx, userinfo, userauth, old, key, apply, out); err != nil {
+			if err := unsetEmails(ctx, userinfo, userauth, old.ID, key, apply, out); err != nil {
 				return err
 			}
 		}
@@ -148,7 +146,7 @@ func resolveUserinfoDuplicates(ctx context.Context, userinfo, userauth *mongo.Co
 // 与 userinfo 不一致的数据）。keeper 优先取"其 userinfo 仍持有该邮箱"的账号，
 // 否则取较新一条；其余摘除 userauth 邮箱。此步保证 userauth 唯一索引也能建起来。
 func resolveUserauthDuplicates(ctx context.Context, userinfo, userauth *mongo.Collection, apply bool, out io.Writer) error {
-	groups, err := scanEmailGroups(ctx, userauth)
+	groups, err := scanEmailGroups(ctx, userauth, bson.M{})
 	if err != nil {
 		return fmt.Errorf("列出 userauth 邮箱: %w", err)
 	}
@@ -160,36 +158,55 @@ func resolveUserauthDuplicates(ctx context.Context, userinfo, userauth *mongo.Co
 	sort.Strings(keys)
 
 	for _, key := range keys {
-		ids := groups[key]
-		if len(ids) < 2 {
+		docs := groups[key]
+		if len(docs) < 2 {
 			continue
 		}
-		newerFirst(ids)
-		keeper := ids[0]
-		// 优先保留 userinfo 侧仍是该邮箱的账号，避免 keeper 与 userinfo 错位。
-		for _, id := range ids {
-			owner, err := userinfoEmailOwner(ctx, userinfo, id)
-			if err != nil {
-				return err
-			}
-			if owner == key {
-				keeper = id
-				break
-			}
+		keeper, err := userauthKeeper(docs, key, func(uid primitive.ObjectID) (string, error) {
+			return userinfoEmailOwner(ctx, userinfo, uid)
+		})
+		if err != nil {
+			return err
 		}
-		fmt.Fprintf(out, "[duplicate] userauth %q count=%d keeper=%s\n", key, len(ids), keeper.Hex())
+		fmt.Fprintf(out, "[duplicate] userauth %q count=%d keeper=%s\n", key, len(docs), keeper.Hex())
 
-		for _, id := range ids {
-			if id == keeper {
+		for _, doc := range docs {
+			if doc.ID == keeper {
 				continue
 			}
-			fmt.Fprintf(out, "  unset email: userauth _id=%s\n", id.Hex())
+			fmt.Fprintf(out, "  unset email: userauth _id=%s\n", doc.ID.Hex())
 			if apply {
-				if _, err := userauth.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$unset": bson.M{"email": ""}}); err != nil {
-					return fmt.Errorf("摘除 userauth/%s 邮箱: %w", id.Hex(), err)
+				if err := unsetAuthEmail(ctx, userauth, doc); err != nil {
+					return err
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// 多个 userinfo 都持有该邮箱时，与 userinfo 侧一样选最新的用户，不能按登录记录创建顺序决定。
+// 同一用户有多条记录或全部为孤儿时，保留较新的 userauth。
+func userauthKeeper(docs []emailDoc, key string, owner func(primitive.ObjectID) (string, error)) (primitive.ObjectID, error) {
+	sort.Slice(docs, func(i, j int) bool { return docs[i].ID.Hex() > docs[j].ID.Hex() })
+	keeper := docs[0]
+	found := false
+	for _, doc := range docs {
+		email, err := owner(doc.UserInfoID)
+		if err != nil {
+			return primitive.NilObjectID, err
+		}
+		if email == key && (!found || doc.UserInfoID.Hex() > keeper.UserInfoID.Hex()) {
+			keeper, found = doc, true
+		}
+	}
+	return keeper.ID, nil
+}
+
+func unsetAuthEmail(ctx context.Context, userauth *mongo.Collection, doc emailDoc) error {
+	filter := bson.M{"_id": doc.ID, "email": doc.Email}
+	if _, err := userauth.UpdateOne(ctx, filter, bson.M{"$unset": bson.M{"email": ""}}); err != nil {
+		return fmt.Errorf("摘除 userauth/%s 邮箱: %w", doc.ID.Hex(), err)
 	}
 	return nil
 }
@@ -211,14 +228,21 @@ func userinfoEmailOwner(ctx context.Context, userinfo *mongo.Collection, id prim
 
 // unsetEmails 摘除非 keeper 账号的邮箱：先 userauth（可自愈，失败重跑时 userinfo
 // 分组仍能发现残留），后 userinfo。userauth 侧按 userInfoID + 重复组邮箱过滤，
-// 只清清属于该重复组的那一封，避免误删该账号其他不一致的登录邮箱。
+// 只清属于该重复组的那一封，避免误删该账号其他不一致的登录邮箱。
 func unsetEmails(ctx context.Context, userinfo, userauth *mongo.Collection, old primitive.ObjectID, email string, apply bool, out io.Writer) error {
 	fmt.Fprintf(out, "  unset email: userauth(userInfoID=%s, email=%q), userinfo/%s\n", old.Hex(), email, old.Hex())
 	if !apply {
 		return nil
 	}
-	if _, err := userauth.UpdateMany(ctx, bson.M{"userInfoID": old, "email": email}, bson.M{"$unset": bson.M{"email": ""}}); err != nil {
-		return fmt.Errorf("摘除 userauth(userInfoID=%s) 邮箱: %w", old.Hex(), err)
+	// 此时尚未拍平域名，不能用规范化后的 email 直接查库。
+	groups, err := scanEmailGroups(ctx, userauth, bson.M{"userInfoID": old})
+	if err != nil {
+		return fmt.Errorf("查询 userauth(userInfoID=%s) 邮箱: %w", old.Hex(), err)
+	}
+	for _, doc := range groups[email] {
+		if err := unsetAuthEmail(ctx, userauth, doc); err != nil {
+			return err
+		}
 	}
 	if _, err := userinfo.UpdateOne(ctx, bson.M{"_id": old}, bson.M{"$unset": bson.M{"email": ""}}); err != nil {
 		return fmt.Errorf("摘除 userinfo/%s 邮箱: %w", old.Hex(), err)
@@ -242,7 +266,7 @@ func verifyNoDuplicates(ctx context.Context, userinfo, userauth *mongo.Collectio
 		if emptyCount > 1 {
 			return fmt.Errorf("治理后 %s 仍有空邮箱字段 (count=%d)，请人工排查", c.name, emptyCount)
 		}
-		groups, err := scanEmailGroups(ctx, c.coll)
+		groups, err := scanEmailGroups(ctx, c.coll, bson.M{})
 		if err != nil {
 			return err
 		}
@@ -266,10 +290,7 @@ func flattenDomains(ctx context.Context, coll *mongo.Collection, name string, ap
 	defer cur.Close(ctx)
 
 	for cur.Next(ctx) {
-		var doc struct {
-			ID    primitive.ObjectID `bson:"_id"`
-			Email string             `bson:"email"`
-		}
+		var doc emailDoc
 		if err := cur.Decode(&doc); err != nil {
 			return err
 		}

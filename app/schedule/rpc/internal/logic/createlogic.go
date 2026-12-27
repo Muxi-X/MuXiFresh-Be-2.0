@@ -1,17 +1,18 @@
 package logic
 
 import (
-	"MuXiFresh-Be-2.0/app/schedule/model"
-	userauthModel "MuXiFresh-Be-2.0/app/userauth/model"
 	"context"
 	"errors"
-	"go.mongodb.org/mongo-driver/bson/primitive"
+	"strings"
 	"time"
 
+	"MuXiFresh-Be-2.0/app/schedule/model"
 	"MuXiFresh-Be-2.0/app/schedule/rpc/internal/svc"
 	"MuXiFresh-Be-2.0/app/schedule/rpc/pb"
 
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 type CreateLogic struct {
@@ -48,19 +49,29 @@ func (l *CreateLogic) Create(in *pb.CreateReq) (*pb.CreateResp, error) {
 		UpdateAt:        time.Now(),
 		CreateAt:        time.Now(),
 	})
+	var sid primitive.ObjectID
+	switch {
+	case mongo.IsDuplicateKeyError(err):
+		// user_id 唯一索引冲突时复用已有进度，重试上次可能失败的关联。
+		existing, lookupErr := l.svcCtx.ScheduleClient.FindOneByUserId(l.ctx, in.UserId)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		sid = existing.ID
+	case err != nil:
+		return nil, err
+	default:
+		sid, err = primitive.ObjectIDFromHex(strings.TrimSuffix(strings.TrimPrefix(scheduleID, `ObjectID("`), `")`))
+		if err != nil {
+			return nil, err
+		}
+	}
+	result, err := l.svcCtx.UserInfoClient.UpdateScheduleByID(l.ctx, uid, sid)
 	if err != nil {
 		return nil, err
 	}
-	sid, err := primitive.ObjectIDFromHex(scheduleID[10:34])
-	if err != nil {
-		return nil, err
-	}
-	_, err = l.svcCtx.UserInfoClient.Update(l.ctx, &userauthModel.UserInfo{
-		ID:         uid,
-		ScheduleID: sid,
-	})
-	if err != nil {
-		return nil, err
+	if result.MatchedCount == 0 {
+		return nil, model.ErrNotFound
 	}
 	return &pb.CreateResp{
 		Flag: true,

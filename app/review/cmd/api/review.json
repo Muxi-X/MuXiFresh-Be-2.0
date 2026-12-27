@@ -17,7 +17,7 @@
   ],
   "paths": {
     "/api/v2/review": {
-      "get": {
+      "post": {
         "summary": "审阅界面",
         "operationId": "GetReview",
         "responses": {
@@ -30,33 +30,14 @@
         },
         "parameters": [
           {
-            "name": "Authorization",
-            "in": "query",
+            "name": "body",
+            "in": "body",
             "required": true,
-            "type": "string"
-          },
-          {
-            "name": "year",
-            "in": "query",
-            "required": true,
-            "type": "integer",
-            "format": "int32"
-          },
-          {
-            "name": "group",
-            "in": "query",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "required": true,
-            "type": "integer",
-            "format": "int64"
+            "schema": {
+              "$ref": "#/definitions/GetReviewReq"
+            }
           }
         ],
-        "requestBody": {},
         "tags": [
           "review"
         ]
@@ -77,7 +58,6 @@
         "parameters": [
           {
             "name": "body",
-            "description": "调整录取状态",
             "in": "body",
             "required": true,
             "schema": {
@@ -85,7 +65,96 @@
             }
           }
         ],
-        "requestBody": {},
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/api/v2/review/export": {
+      "post": {
+        "summary": "导出审阅名单",
+        "operationId": "ExportReviewExcel",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "file"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/ExportReviewExcelReq"
+            }
+          }
+        ],
+        "tags": [
+          "review"
+        ],
+        "produces": [
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ]
+      }
+    },
+    "/api/v2/review/interview_comment": {
+      "post": {
+        "summary": "填写或更新面评",
+        "operationId": "SetInterviewComment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetInterviewCommentResp"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SetInterviewCommentReq"
+            }
+          }
+        ],
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/api/v2/review/interview_comment/history": {
+      "get": {
+        "summary": "查询面评历史版本",
+        "operationId": "GetInterviewCommentHistory",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetInterviewCommentHistoryResp"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "form_id",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int64",
+            "default": 50
+          }
+        ],
         "tags": [
           "review"
         ]
@@ -93,30 +162,116 @@
     }
   },
   "definitions": {
+    "ExportReviewExcelReq": {
+      "type": "object",
+      "properties": {
+        "year": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "season": {
+          "type": "string",
+          "enum": [
+            "autumn",
+            "spring"
+          ]
+        },
+        "group": {
+          "type": "string",
+          "enum": [
+            "All",
+            "Product",
+            "Design",
+            "Frontend",
+            "Backend",
+            "Android",
+            "Operation"
+          ]
+        },
+        "grade": {
+          "type": "string"
+        },
+        "school": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "title": "ExportReviewExcelReq",
+      "required": [
+        "year",
+        "season"
+      ]
+    },
+    "GetInterviewCommentHistoryResp": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/InterviewCommentVersion"
+          }
+        }
+      },
+      "title": "GetInterviewCommentHistoryResp",
+      "required": [
+        "rows"
+      ]
+    },
     "GetReviewReq": {
       "type": "object",
       "properties": {
-        "Authorization": {
-          "type": "string"
-        },
         "year": {
           "type": "integer",
           "format": "int32"
         },
         "group": {
+          "type": "string",
+          "enum": [
+            "All",
+            "Product",
+            "Design",
+            "Frontend",
+            "Backend",
+            "Android",
+            "Operation"
+          ]
+        },
+        "season": {
+          "type": "string",
+          "enum": [
+            "autumn",
+            "spring"
+          ]
+        },
+        "grade": {
+          "type": "string"
+        },
+        "school": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "name": {
           "type": "string"
         },
         "page": {
+          "type": "integer",
+          "format": "int64",
+          "default": 1
+        },
+        "page_size": {
           "type": "integer",
           "format": "int64"
         }
       },
       "title": "GetReviewReq",
       "required": [
-        "Authorization",
         "year",
         "group",
-        "page"
+        "season"
       ]
     },
     "GetReviewResp": {
@@ -127,26 +282,54 @@
           "items": {
             "$ref": "#/definitions/Row"
           }
+        },
+        "total": {
+          "type": "integer",
+          "format": "int64"
         }
       },
       "title": "GetReviewResp",
       "required": [
-        "rows"
+        "rows",
+        "total"
+      ]
+    },
+    "InterviewCommentVersion": {
+      "type": "object",
+      "properties": {
+        "rev": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "comment": {
+          "type": "string"
+        },
+        "operator_name": {
+          "type": "string"
+        },
+        "operator_type": {
+          "type": "string"
+        },
+        "operated_at": {
+          "type": "string"
+        }
+      },
+      "title": "InterviewCommentVersion",
+      "required": [
+        "rev",
+        "comment",
+        "operator_name",
+        "operator_type",
+        "operated_at"
       ]
     },
     "Row": {
       "type": "object",
       "properties": {
-        "schedule_id": {
-          "type": "string"
-        },
         "name": {
           "type": "string"
         },
         "grader": {
-          "type": "string"
-        },
-        "gender": {
           "type": "string"
         },
         "school": {
@@ -155,37 +338,100 @@
         "group": {
           "type": "string"
         },
-        "status": {
+        "gender": {
           "type": "string"
-        }
-      },
-      "title": "Row",
-      "required": [
-        "schedule_id",
-        "name",
-        "grader",
-        "gender",
-        "school",
-        "group",
-        "status"
-      ]
-    },
-    "SetAdmissionStatusReq": {
-      "type": "object",
-      "properties": {
-        "Authorization": {
+        },
+        "major": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "qq": {
+          "type": "string"
+        },
+        "form_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "admission_status": {
           "type": "string"
         },
         "schedule_id": {
           "type": "string"
         },
-        "new_status": {
+        "understanding": {
           "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "selfintro": {
+          "type": "string"
+        },
+        "extra_question": {
+          "type": "string"
+        },
+        "interview_comment": {
+          "type": "string"
+        },
+        "interview_comment_rev": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "interview_comment_by": {
+          "type": "string"
+        },
+        "interview_comment_at": {
+          "type": "string"
+        }
+      },
+      "title": "Row",
+      "required": [
+        "name",
+        "grader",
+        "school",
+        "group",
+        "gender",
+        "major",
+        "phone",
+        "qq",
+        "form_id",
+        "user_id",
+        "admission_status",
+        "schedule_id",
+        "understanding",
+        "reason",
+        "selfintro",
+        "extra_question",
+        "interview_comment",
+        "interview_comment_rev",
+        "interview_comment_by",
+        "interview_comment_at"
+      ]
+    },
+    "SetAdmissionStatusReq": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string"
+        },
+        "form_id": {
+          "type": "string"
+        },
+        "new_status": {
+          "type": "string",
+          "enum": [
+            "已报名",
+            "实习期",
+            "已转正"
+          ]
         }
       },
       "title": "SetAdmissionStatusReq",
       "required": [
-        "Authorization",
         "schedule_id",
         "new_status"
       ]
@@ -194,13 +440,50 @@
       "type": "object",
       "properties": {
         "flag": {
-          "type": "boolean",
-          "format": "boolean"
+          "type": "boolean"
         }
       },
       "title": "SetAdmissionStatusResp",
       "required": [
         "flag"
+      ]
+    },
+    "SetInterviewCommentReq": {
+      "type": "object",
+      "properties": {
+        "form_id": {
+          "type": "string"
+        },
+        "comment": {
+          "type": "string"
+        },
+        "rev": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        }
+      },
+      "title": "SetInterviewCommentReq",
+      "required": [
+        "form_id",
+        "comment"
+      ]
+    },
+    "SetInterviewCommentResp": {
+      "type": "object",
+      "properties": {
+        "flag": {
+          "type": "boolean"
+        },
+        "rev": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "title": "SetInterviewCommentResp",
+      "required": [
+        "flag",
+        "rev"
       ]
     }
   },

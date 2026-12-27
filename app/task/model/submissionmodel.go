@@ -19,7 +19,7 @@ type (
 		submissionModel
 		FindByUserIdAndAssignmentID(ctx context.Context, userId, assignmentID string) ([]*Submission, error)
 		FindByAssignmentID(ctx context.Context, assignmentID string) ([]*SubmissionStats, error)
-		CountByUserAndAssignment(ctx context.Context, userId, assignmentId string) (int64, error)
+		Latest(ctx context.Context, userID, assignmentID primitive.ObjectID) (*Submission, error)
 	}
 
 	customSubmissionModel struct {
@@ -62,15 +62,7 @@ func (m *customSubmissionModel) FindByAssignmentID(ctx context.Context, assignme
 	if err != nil {
 		return nil, err
 	}
-	pipeline := mongo.Pipeline{
-		{{Key: "$match", Value: bson.M{"assignment_id": aid}}},
-		{{Key: "$group", Value: bson.M{
-			"_id":         "$user_id",
-			"status":      bson.M{"$last": "$status"},
-			"version_num": bson.M{"$sum": 1},
-		}}},
-		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
-	}
+	pipeline := submissionStatsPipeline(aid)
 	err = m.conn.Aggregate(ctx, &submissionStats, pipeline)
 	switch err {
 	case nil:
@@ -81,18 +73,26 @@ func (m *customSubmissionModel) FindByAssignmentID(ctx context.Context, assignme
 		return nil, err
 	}
 }
-func (m *customSubmissionModel) CountByUserAndAssignment(ctx context.Context, userId, assignmentId string) (int64, error) {
-	userid, err := primitive.ObjectIDFromHex(userId)
+
+func submissionStatsPipeline(aid primitive.ObjectID) mongo.Pipeline {
+	return mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"assignment_id": aid}}},
+		{{Key: "$sort", Value: bson.D{{Key: "version", Value: 1}, {Key: "_id", Value: 1}}}},
+		{{Key: "$group", Value: bson.M{
+			"_id":         "$user_id",
+			"status":      bson.M{"$last": "$status"},
+			"version_num": bson.M{"$sum": 1},
+		}}},
+		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
+	}
+}
+
+// Latest 利用唯一索引倒序读取最高版本，删除过旧版本也不会产生计数偏差。
+func (m *customSubmissionModel) Latest(ctx context.Context, userID, assignmentID primitive.ObjectID) (*Submission, error) {
+	var latest Submission
+	err := m.conn.FindOne(ctx, &latest, bson.M{"user_id": userID, "assignment_id": assignmentID}, options.FindOne().SetSort(bson.D{{Key: "version", Value: -1}}))
 	if err != nil {
-		return 0, ErrInvalidObjectId
+		return nil, err
 	}
-	assignmentID, err := primitive.ObjectIDFromHex(assignmentId)
-	if err != nil {
-		return 0, ErrInvalidObjectId
-	}
-	filter := bson.M{
-		"user_id":       userid,
-		"assignment_id": assignmentID,
-	}
-	return m.conn.CountDocuments(ctx, filter)
+	return &latest, nil
 }

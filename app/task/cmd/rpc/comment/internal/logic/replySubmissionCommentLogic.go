@@ -1,18 +1,17 @@
 package logic
 
 import (
-	"MuXiFresh-Be-2.0/app/task/model"
-	"MuXiFresh-Be-2.0/common/globalKey"
 	"context"
 	"errors"
-	"go.mongodb.org/mongo-driver/bson/primitive"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/pb"
+	"MuXiFresh-Be-2.0/app/task/model"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/mon"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type ReplySubmissionCommentLogic struct {
@@ -79,22 +78,9 @@ func (l *ReplySubmissionCommentLogic) ReplySubmissionComment(in *pb.ReplySubmiss
 	}
 
 	// 插入数据库
-	if err = l.svcCtx.CommentModel.Insert(l.ctx, reply); err != nil {
+	if err := insertComment(l.ctx, l.svcCtx, reply, callerUserType); err != nil {
 		return nil, err
 	}
-
-	// 仅管理员回复才更新 submission 审阅状态（与 SetSubmissionComment 对齐），
-	// 防止普通新生通过回复任意翻转审阅状态（callerUserType 来自归属校验结果，避免重复查询）
-	if callerUserType == globalKey.Admin || callerUserType == globalKey.SuperAdmin {
-		submission := model.Submission{
-			ID:     submissionId,
-			Status: globalKey.Reviewed,
-		}
-		if _, err = l.svcCtx.SubmissionModel.Update(l.ctx, &submission); err != nil {
-			return nil, err
-		}
-	}
-
 	return &pb.ReplySubmissionCommentResp{
 		Flag: true,
 	}, nil

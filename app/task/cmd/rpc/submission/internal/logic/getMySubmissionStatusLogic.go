@@ -1,13 +1,16 @@
 package logic
 
 import (
-	"MuXiFresh-Be-2.0/common/globalKey"
 	"context"
+	"errors"
 
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/submission/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/submission/pb"
+	"MuXiFresh-Be-2.0/app/task/model"
+	"MuXiFresh-Be-2.0/common/globalKey"
 
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type GetMySubmissionStatusLogic struct {
@@ -26,26 +29,23 @@ func NewGetMySubmissionStatusLogic(ctx context.Context, svcCtx *svc.ServiceConte
 
 func (l *GetMySubmissionStatusLogic) GetMySubmissionStatus(in *pb.GetMySubmissionStatusReq) (*pb.GetMySubmissionStatusResp, error) {
 
-	submissions, err := l.svcCtx.SubmissionModel.FindByUserIdAndAssignmentID(l.ctx, in.UserId, in.AssignmentID)
+	uid, err := primitive.ObjectIDFromHex(in.UserId)
 	if err != nil {
-		// 查询出错，返回错误
 		return nil, err
 	}
-	if len(submissions) == 0 {
-		// 没有任何提交
-		return &pb.GetMySubmissionStatusResp{
-			Status: globalKey.NotSubmitted,
-		}, nil
+	aid, err := primitive.ObjectIDFromHex(in.AssignmentID)
+	if err != nil {
+		return nil, err
 	}
-	// 默认状态
-	status := globalKey.Submitted
-	for _, s := range submissions {
-		if s.Status == globalKey.Reviewed {
-			status = globalKey.Reviewed
-			break // 有已批改的就优先返回
-		}
+	latest, err := l.svcCtx.SubmissionModel.Latest(l.ctx, uid, aid)
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		return &pb.GetMySubmissionStatusResp{Status: globalKey.NotSubmitted}, nil
+	case err != nil:
+		return nil, err
+	case latest.Status == globalKey.Reviewed:
+		return &pb.GetMySubmissionStatusResp{Status: globalKey.Reviewed}, nil
+	default:
+		return &pb.GetMySubmissionStatusResp{Status: globalKey.Submitted}, nil
 	}
-	return &pb.GetMySubmissionStatusResp{
-		Status: status,
-	}, nil
 }

@@ -31,13 +31,18 @@ func EnsureEntryFormIndexes(url, db string) error {
 	}
 	defer client.Disconnect(context.Background())
 
-	// review 组合查询使用：createAt 前缀 + group/school/grade 可选过滤
+	// review 组合查询使用：createAt 前缀 + group/grade 可选过滤
 	if err := mongodb.EnsureIndex(ctx, client, db, mongodb.IndexSpec{
 		Collection: entryFormCollection,
-		Name:       "entry_form_createAt_group_school_grade",
-		Keys: bson.D{{Key: "createAt", Value: 1}, {Key: "group", Value: 1},
-			{Key: "school", Value: 1}, {Key: "grade", Value: 1}},
+		Name:       "entry_form_createAt_group_grade",
+		Keys:       bson.D{{Key: "createAt", Value: 1}, {Key: "group", Value: 1}, {Key: "grade", Value: 1}},
 	}); err != nil {
+		return err
+	}
+	if err := mongodb.DropIndexByKey(ctx, client, db, entryFormCollection,
+		"entry_form_createAt_group_school_grade",
+		bson.D{{Key: "createAt", Value: 1}, {Key: "group", Value: 1},
+			{Key: "school", Value: 1}, {Key: "grade", Value: 1}}); err != nil {
 		return err
 	}
 
