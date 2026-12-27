@@ -44,7 +44,6 @@ func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err erro
 		Password: req.Password,
 	})
 	if shouldFallbackToLegacyRead(err) {
-		originalErr := err
 		legacyResp, legacyErr := legacyLogin()
 		switch {
 		case legacyErr == nil:
@@ -53,7 +52,6 @@ func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err erro
 			err = legacyErr
 		default:
 			// 降级请求也失败时保留原始 V2 服务错误，避免用旧协议错误覆盖。
-			_ = originalErr
 		}
 	}
 	if err != nil {
