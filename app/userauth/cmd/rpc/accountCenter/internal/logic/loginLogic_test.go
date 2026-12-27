@@ -51,7 +51,7 @@ func TestLoginAcceptsLegacyMD5AndBcrypt(t *testing.T) {
 				UserInfoID: uid,
 			}}
 			l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: m})
-			resp, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: tc.password})
+			resp, err := l.LoginV2(&pb.LoginVerifyReq{Email: "user@example.com", Password: tc.password})
 			if err != nil {
 				t.Fatalf("login failed: %v", err)
 			}
@@ -70,7 +70,39 @@ func TestLoginRejectsWrongPasswordForCompat(t *testing.T) {
 		UserInfoID: primitive.NewObjectID(),
 	}}
 	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: m})
-	if _, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: "wrong"}); !errors.Is(err, model.ErrNotFound) {
+	if _, err := l.LoginV2(&pb.LoginVerifyReq{Email: "user@example.com", Password: "wrong"}); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestLegacyLoginAcceptsRawMD5Digest(t *testing.T) {
+	uid := primitive.NewObjectID()
+	sum := md5.Sum([]byte("old-pass"))
+	digest := hex.EncodeToString(sum[:])
+	m := &compatLoginUserAuthModel{auth: &model.UserAuth{
+		Email:      "user@example.com",
+		Password:   digest,
+		UserInfoID: uid,
+	}}
+	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: m})
+	resp, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: digest})
+	if err != nil {
+		t.Fatalf("legacy login failed: %v", err)
+	}
+	if resp.ID != uid.String()[10:34] {
+		t.Fatalf("unexpected user id: %q", resp.ID)
+	}
+}
+
+func TestLegacyLoginRejectsPlaintextPassword(t *testing.T) {
+	sum := md5.Sum([]byte("old-pass"))
+	m := &compatLoginUserAuthModel{auth: &model.UserAuth{
+		Email:      "user@example.com",
+		Password:   hex.EncodeToString(sum[:]),
+		UserInfoID: primitive.NewObjectID(),
+	}}
+	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: m})
+	if _, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: "old-pass"}); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for plaintext on legacy method, got %v", err)
 	}
 }

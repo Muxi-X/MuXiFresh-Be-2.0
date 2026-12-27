@@ -14,7 +14,11 @@ import (
 func newTestLimiter(t *testing.T) *RateLimiter {
 	t.Helper()
 	server := miniredis.RunT(t)
-	return NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	rl, err := NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	if err != nil {
+		t.Fatalf("create rate limiter: %v", err)
+	}
+	return rl
 }
 
 func TestRateLimiterBlocksOverQuotaPerIP(t *testing.T) {
@@ -181,5 +185,57 @@ func TestRateLimiterNormalizesRequestPath(t *testing.T) {
 		if rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("path %q: expected normalized path to be rate limited, got %d", tc.path, rec.Code)
 		}
+	}
+}
+
+func TestRateLimiterRedisFailureReturns503(t *testing.T) {
+	server := miniredis.RunT(t)
+	rl, err := NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	if err != nil {
+		t.Fatalf("create rate limiter: %v", err)
+	}
+	handler := rl.Handle(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	server.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
+	req.RemoteAddr = "198.51.100.60:1234"
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on redis failure, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Msg string `json:"msg"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body.Msg != "服务繁忙，请稍后重试" {
+		t.Fatalf("unexpected 503 message: %q", body.Msg)
+	}
+}
+
+func TestExplicitTrustedProxyCIDRControlsXFF(t *testing.T) {
+	rl, err := NewRateLimiter(nil, "172.18.0.0/16")
+	if err != nil {
+		t.Fatalf("create rate limiter: %v", err)
+	}
+
+	// 直连对端不属于显式可信代理网段时忽略 XFF，即便它是内网地址。
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
+	req.RemoteAddr = "10.0.0.5:1234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.7, 172.18.0.2")
+	if got := clientIP(req, rl.trustedProxies, rl.strictTrusted); got != "10.0.0.5" {
+		t.Fatalf("expected untrusted peer to ignore XFF, got %q", got)
+	}
+
+	// 显式可信代理链会跳过所有可信跳，取首个非可信地址作为客户端 IP。
+	req = httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
+	req.RemoteAddr = "172.18.0.3:1234"
+	req.Header.Set("X-Forwarded-For", "203.0.113.7, 172.18.0.2, 172.18.0.9")
+	if got := clientIP(req, rl.trustedProxies, rl.strictTrusted); got != "203.0.113.7" {
+		t.Fatalf("expected strict trusted chain to skip proxies, got %q", got)
 	}
 }

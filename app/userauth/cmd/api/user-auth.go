@@ -38,7 +38,11 @@ func main() {
 		ctx.Mailer.Close()
 		server.Stop()
 	}()
-	server.Use(middleware.NewRateLimiter(ctx.RedisClient).Handle)
+	rateLimiter, err := middleware.NewRateLimiter(ctx.RedisClient, c.TrustedProxyCIDRs...)
+	if err != nil {
+		panic(err)
+	}
+	server.Use(rateLimiter.Handle)
 	handler.RegisterHandlers(server, ctx)
 
 	//加载captcha redis 和 配置

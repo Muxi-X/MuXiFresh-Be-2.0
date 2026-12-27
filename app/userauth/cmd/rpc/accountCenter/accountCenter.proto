@@ -56,7 +56,10 @@ message SetEmailResp {
 
 service accountCenterClient {
   rpc Register(RegisterDataReq) returns(RegisterDataResp);
+  // Login 保留旧协议：API 传 MD5 摘要，仅用于发布窗口旧 API 兼容。
   rpc Login(LoginVerifyReq) returns(LoginVerifyResp);
+  // LoginV2 传明文密码，由 RPC 校验存量 MD5 / bcrypt 哈希。
+  rpc LoginV2(LoginVerifyReq) returns(LoginVerifyResp);
   rpc SetPassword(SetPasswordReq) returns(SetPasswordResp);
   rpc ccnuLogin(ccnuLoginReq) returns(ccnuLoginResp);
   rpc SetStudentID(SetStudentIDReq) returns(SetStudentIDResp);
