@@ -47,8 +47,10 @@ type VerifyTokenResp struct {
 }
 
 type SendEmailCodeReq struct {
-	Email string `json:"email"`
-	Type  string `json:"type,options=[register,set_password,set_email]"`
+	Email      string `json:"email"`
+	Type       string `json:"type,options=[register,set_password,set_email]"`
+	ImageID    string `json:"image_id,optional"`
+	VerifyCode string `json:"verify_code,optional"`
 }
 
 type SendEmailCodeResp struct {

@@ -6,6 +6,7 @@ import (
 	"MuXiFresh-Be-2.0/common/ctxData"
 	"MuXiFresh-Be-2.0/common/globalKey"
 	"MuXiFresh-Be-2.0/common/tool"
+	"MuXiFresh-Be-2.0/common/xerr"
 	"context"
 	"fmt"
 	"github.com/golang-jwt/jwt/v4"
@@ -42,16 +43,29 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (resp *types.RegisterRe
 	if err != nil {
 		return nil, err
 	}
+	if tool.PasswordTooLong(req.Password) {
+		return nil, xerr.NewErrCodeMsg(xerr.REUQEST_PARAM_ERROR, "密码长度不能超过72字节")
+	}
 	//verify code
 	if ok := verifyRegisterCode(globalKey.Register, email, req.VerifyCode); !ok {
 		return nil, fmt.Errorf("verify code failed")
 	}
 
 	//写入数据库
-	registerDataResp, err := l.svcCtx.AccountCenterClient.Register(l.ctx, &accountcenterclient.RegisterDataReq{
+	legacyRegister := func() (*accountcenterclient.RegisterDataResp, error) {
+		// 旧 Register 只接受 MD5 摘要，降级时必须先本地哈希，不能发送明文。
+		return l.svcCtx.AccountCenterClient.Register(l.ctx, &accountcenterclient.RegisterDataReq{
+			Email:    email,
+			Password: tool.EncryptedPasswordMD5(req.Password),
+		})
+	}
+	registerDataResp, err := l.svcCtx.AccountCenterClient.RegisterV2(l.ctx, &accountcenterclient.RegisterDataReq{
 		Email:    email,
-		Password: tool.EncryptedPasswordMD5(req.Password),
+		Password: req.Password,
 	})
+	if shouldFallbackToLegacyWrite(err) {
+		registerDataResp, err = legacyRegister()
+	}
 	if err != nil {
 		l.restoreCode(email, req.VerifyCode)
 		return nil, err

@@ -1,5 +1,13 @@
 package code
 
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"time"
+)
+
 const (
 	// 写入新码时同时清除旧的「已消费标记」：标记存在即代表这一代的码被用过，
 	// 新一代码写入后旧标记必须失效。
@@ -51,6 +59,26 @@ return 0`
 
 	// 已消费标记的 key 前缀，放在码 key 命名空间之外，避免邮箱中含后缀时撞 key。
 	usedCodeKeyPrefix = "used:"
+
+	reserveSendCodeQuotaScript = `
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local token = ARGV[4]
+if redis.call('zscore', KEYS[1], token) then
+	return 1
+end
+redis.call('zremrangebyscore', KEYS[1], '-inf', now - window)
+local current = redis.call('zcard', KEYS[1])
+if current >= limit then
+	return 0
+end
+redis.call('zadd', KEYS[1], now, token)
+redis.call('pexpire', KEYS[1], window)
+return 1`
+
+	releaseSendCodeQuotaScript = `
+return redis.call('zrem', KEYS[1], ARGV[1])`
 )
 
 func emailCodeTTL() int {
@@ -60,6 +88,8 @@ func emailCodeTTL() int {
 func usedCodeKey(prefix string, key string) string {
 	return usedCodeKeyPrefix + prefix + key
 }
+
+var quotaNow = time.Now
 
 func SetEmailCode(prefix string, key string, value string) error {
 	_, err := redisClient.Eval(setEmailCodeScript,
@@ -96,4 +126,54 @@ func VerifyEmailCode(prefix string, key string, value string) bool {
 	}
 	result, ok := matched.(int64)
 	return ok && result == 1
+}
+
+// TakeSendCodeQuota 原子预占按邮箱统计的实际发码配额；需在校验通过后调用。
+// 返回的预占标识用于失败回滚，避免旧窗口的迟到归还误扣新窗口额度。
+func TakeSendCodeQuota(ctx context.Context, email string) (bool, string, error) {
+	if redisClient == nil {
+		return false, "", errors.New("send code quota redis not initialized")
+	}
+	token, err := newQuotaToken()
+	if err != nil {
+		return false, "", err
+	}
+	reserved, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript,
+		[]string{SendCodeQuotaPrefix + email},
+		quotaNow().UnixMilli(), SendCodeQuotaPeriod*1000, SendCodeQuota, token)
+	if err != nil {
+		// EvalCtx 超时等不确定失败时服务端可能已预占；用独立短上下文按同一 token
+		// 尽力回滚，避免丢失 token 造成配额白占。
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = ReleaseSendCodeQuota(cleanupCtx, email, token)
+		cancel()
+		return false, "", err
+	}
+	result, ok := reserved.(int64)
+	if !ok || result != 1 {
+		return false, "", nil
+	}
+	return true, token, nil
+}
+
+// ReleaseSendCodeQuota 按预占标识归还一次已扣减的发码配额；仅用于已扣减但发码
+// 失败的回滚路径，重复归还或旧窗口的迟到归还都只会移除已不存在的成员。
+func ReleaseSendCodeQuota(ctx context.Context, email string, token string) error {
+	if redisClient == nil {
+		return errors.New("send code quota redis not initialized")
+	}
+	if token == "" {
+		return errors.New("empty send code quota token")
+	}
+	_, err := redisClient.EvalCtx(ctx, releaseSendCodeQuotaScript,
+		[]string{SendCodeQuotaPrefix + email}, token)
+	return err
+}
+
+func newQuotaToken() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
 }

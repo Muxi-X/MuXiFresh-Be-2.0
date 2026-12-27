@@ -642,12 +642,15 @@ const file_accountCenter_proto_rawDesc = "" +
 	"\x05Email\x18\x01 \x01(\tR\x05Email\x12\x16\n" +
 	"\x06UserId\x18\x02 \x01(\tR\x06UserId\"\"\n" +
 	"\fSetEmailResp\x12\x12\n" +
-	"\x04Flag\x18\x01 \x01(\bR\x04Flag2\xa0\x04\n" +
+	"\x04Flag\x18\x01 \x01(\bR\x04Flag2\xbf\x05\n" +
 	"\x13accountCenterClient\x12K\n" +
-	"\bRegister\x12\x1e.accountCenter.RegisterDataReq\x1a\x1f.accountCenter.RegisterDataResp\x12F\n" +
+	"\bRegister\x12\x1e.accountCenter.RegisterDataReq\x1a\x1f.accountCenter.RegisterDataResp\x12M\n" +
+	"\n" +
+	"RegisterV2\x12\x1e.accountCenter.RegisterDataReq\x1a\x1f.accountCenter.RegisterDataResp\x12F\n" +
 	"\x05Login\x12\x1d.accountCenter.LoginVerifyReq\x1a\x1e.accountCenter.LoginVerifyResp\x12H\n" +
 	"\aLoginV2\x12\x1d.accountCenter.LoginVerifyReq\x1a\x1e.accountCenter.LoginVerifyResp\x12L\n" +
-	"\vSetPassword\x12\x1d.accountCenter.SetPasswordReq\x1a\x1e.accountCenter.SetPasswordResp\x12F\n" +
+	"\vSetPassword\x12\x1d.accountCenter.SetPasswordReq\x1a\x1e.accountCenter.SetPasswordResp\x12N\n" +
+	"\rSetPasswordV2\x12\x1d.accountCenter.SetPasswordReq\x1a\x1e.accountCenter.SetPasswordResp\x12F\n" +
 	"\tccnuLogin\x12\x1b.accountCenter.ccnuLoginReq\x1a\x1c.accountCenter.ccnuLoginResp\x12O\n" +
 	"\fSetStudentID\x12\x1e.accountCenter.SetStudentIDReq\x1a\x1f.accountCenter.SetStudentIDResp\x12C\n" +
 	"\bSetEmail\x12\x1a.accountCenter.SetEmailReq\x1a\x1b.accountCenter.SetEmailRespB\x06Z\x04./pbb\x06proto3"
@@ -681,21 +684,25 @@ var file_accountCenter_proto_goTypes = []any{
 }
 var file_accountCenter_proto_depIdxs = []int32{
 	0,  // 0: accountCenter.accountCenterClient.Register:input_type -> accountCenter.RegisterDataReq
-	2,  // 1: accountCenter.accountCenterClient.Login:input_type -> accountCenter.LoginVerifyReq
-	2,  // 2: accountCenter.accountCenterClient.LoginV2:input_type -> accountCenter.LoginVerifyReq
-	4,  // 3: accountCenter.accountCenterClient.SetPassword:input_type -> accountCenter.SetPasswordReq
-	6,  // 4: accountCenter.accountCenterClient.ccnuLogin:input_type -> accountCenter.ccnuLoginReq
-	8,  // 5: accountCenter.accountCenterClient.SetStudentID:input_type -> accountCenter.SetStudentIDReq
-	10, // 6: accountCenter.accountCenterClient.SetEmail:input_type -> accountCenter.SetEmailReq
-	1,  // 7: accountCenter.accountCenterClient.Register:output_type -> accountCenter.RegisterDataResp
-	3,  // 8: accountCenter.accountCenterClient.Login:output_type -> accountCenter.LoginVerifyResp
-	3,  // 9: accountCenter.accountCenterClient.LoginV2:output_type -> accountCenter.LoginVerifyResp
-	5,  // 10: accountCenter.accountCenterClient.SetPassword:output_type -> accountCenter.SetPasswordResp
-	7,  // 11: accountCenter.accountCenterClient.ccnuLogin:output_type -> accountCenter.ccnuLoginResp
-	9,  // 12: accountCenter.accountCenterClient.SetStudentID:output_type -> accountCenter.SetStudentIDResp
-	11, // 13: accountCenter.accountCenterClient.SetEmail:output_type -> accountCenter.SetEmailResp
-	7,  // [7:14] is the sub-list for method output_type
-	0,  // [0:7] is the sub-list for method input_type
+	0,  // 1: accountCenter.accountCenterClient.RegisterV2:input_type -> accountCenter.RegisterDataReq
+	2,  // 2: accountCenter.accountCenterClient.Login:input_type -> accountCenter.LoginVerifyReq
+	2,  // 3: accountCenter.accountCenterClient.LoginV2:input_type -> accountCenter.LoginVerifyReq
+	4,  // 4: accountCenter.accountCenterClient.SetPassword:input_type -> accountCenter.SetPasswordReq
+	4,  // 5: accountCenter.accountCenterClient.SetPasswordV2:input_type -> accountCenter.SetPasswordReq
+	6,  // 6: accountCenter.accountCenterClient.ccnuLogin:input_type -> accountCenter.ccnuLoginReq
+	8,  // 7: accountCenter.accountCenterClient.SetStudentID:input_type -> accountCenter.SetStudentIDReq
+	10, // 8: accountCenter.accountCenterClient.SetEmail:input_type -> accountCenter.SetEmailReq
+	1,  // 9: accountCenter.accountCenterClient.Register:output_type -> accountCenter.RegisterDataResp
+	1,  // 10: accountCenter.accountCenterClient.RegisterV2:output_type -> accountCenter.RegisterDataResp
+	3,  // 11: accountCenter.accountCenterClient.Login:output_type -> accountCenter.LoginVerifyResp
+	3,  // 12: accountCenter.accountCenterClient.LoginV2:output_type -> accountCenter.LoginVerifyResp
+	5,  // 13: accountCenter.accountCenterClient.SetPassword:output_type -> accountCenter.SetPasswordResp
+	5,  // 14: accountCenter.accountCenterClient.SetPasswordV2:output_type -> accountCenter.SetPasswordResp
+	7,  // 15: accountCenter.accountCenterClient.ccnuLogin:output_type -> accountCenter.ccnuLoginResp
+	9,  // 16: accountCenter.accountCenterClient.SetStudentID:output_type -> accountCenter.SetStudentIDResp
+	11, // 17: accountCenter.accountCenterClient.SetEmail:output_type -> accountCenter.SetEmailResp
+	9,  // [9:18] is the sub-list for method output_type
+	0,  // [0:9] is the sub-list for method input_type
 	0,  // [0:0] is the sub-list for extension type_name
 	0,  // [0:0] is the sub-list for extension extendee
 	0,  // [0:0] is the sub-list for field type_name

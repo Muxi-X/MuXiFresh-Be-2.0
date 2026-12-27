@@ -2,8 +2,8 @@ package logic
 
 import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
+	"MuXiFresh-Be-2.0/common/xerr"
 	"context"
-	"fmt"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/types"
@@ -26,9 +26,13 @@ func NewVerifyCaptchaLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Ver
 }
 
 func (l *VerifyCaptchaLogic) VerifyCaptcha(req *types.VerifyCaptchaReq) (resp *types.VerifyCaptchaResp, err error) {
-	match := code.NewCaptcha().VerifyCaptcha(req.ImageID, req.VerifyCode)
+	match, err := code.NewCaptcha().VerifyCaptchaWithError(req.ImageID, req.VerifyCode)
+	if err != nil {
+		l.Errorf("verify captcha failed: %v", err)
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "验证服务繁忙，请稍后重试")
+	}
 	if !match {
-		return nil, fmt.Errorf("do not match")
+		return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
 	}
 	return &types.VerifyCaptchaResp{
 		Flag: true,

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -374,5 +375,103 @@ func TestRestoreEmailCodeFailsAfterOriginalDeadline(t *testing.T) {
 	}
 	if VerifyEmailCode(prefix, email, "ABCDEF") {
 		t.Fatal("an expired code must never be revived")
+	}
+}
+
+func TestReleaseSendCodeQuotaBindsReservationToken(t *testing.T) {
+	withMiniredis(t)
+	ctx := context.Background()
+	const email = "quota-token@example.com"
+
+	tokens := make([]string, 0, SendCodeQuota)
+	for i := 0; i < SendCodeQuota; i++ {
+		ok, token, err := TakeSendCodeQuota(ctx, email)
+		if err != nil || !ok || token == "" {
+			t.Fatalf("reserve %d failed: ok=%v token=%q err=%v", i+1, ok, token, err)
+		}
+		tokens = append(tokens, token)
+	}
+	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
+		t.Fatalf("expected quota exhausted, ok=%v err=%v", ok, err)
+	}
+	if err := ReleaseSendCodeQuota(ctx, email, tokens[0]); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	// 重复归还同一预占标识不得额外释放额度。
+	if err := ReleaseSendCodeQuota(ctx, email, tokens[0]); err != nil {
+		t.Fatalf("duplicate release: %v", err)
+	}
+	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || !ok {
+		t.Fatalf("one released slot should be reusable, ok=%v err=%v", ok, err)
+	}
+	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
+		t.Fatalf("duplicate release must not free another slot, ok=%v err=%v", ok, err)
+	}
+}
+
+func TestReleaseSendCodeQuotaOldWindowDoesNotAffectNewWindow(t *testing.T) {
+	withMiniredis(t)
+	ctx := context.Background()
+	const email = "quota-window@example.com"
+
+	now := time.Unix(1000, 0)
+	previousNow := quotaNow
+	quotaNow = func() time.Time { return now }
+	t.Cleanup(func() { quotaNow = previousNow })
+
+	oldTokens := make([]string, 0, SendCodeQuota)
+	for i := 0; i < SendCodeQuota; i++ {
+		ok, token, err := TakeSendCodeQuota(ctx, email)
+		if err != nil || !ok {
+			t.Fatalf("old window reserve %d failed: ok=%v err=%v", i+1, ok, err)
+		}
+		oldTokens = append(oldTokens, token)
+	}
+
+	now = now.Add(time.Duration(SendCodeQuotaPeriod+1) * time.Second)
+	for i := 0; i < SendCodeQuota; i++ {
+		if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || !ok {
+			t.Fatalf("new window reserve %d failed: ok=%v err=%v", i+1, ok, err)
+		}
+	}
+	// 旧窗口的迟到归还不得扣减新窗口计数。
+	if err := ReleaseSendCodeQuota(ctx, email, oldTokens[0]); err != nil {
+		t.Fatalf("late release: %v", err)
+	}
+	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
+		t.Fatalf("late release must not free new window quota, ok=%v err=%v", ok, err)
+	}
+}
+
+func TestReserveSendCodeQuotaScriptIsIdempotentForSameToken(t *testing.T) {
+	withMiniredis(t)
+	ctx := context.Background()
+	key := SendCodeQuotaPrefix + "idempotent@example.com"
+	now := quotaNow().UnixMilli()
+
+	for i := 0; i < 2; i++ {
+		res, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript, []string{key},
+			now, SendCodeQuotaPeriod*1000, 1, "fixed-token")
+		if err != nil {
+			t.Fatalf("reserve attempt %d: %v", i+1, err)
+		}
+		if v, ok := res.(int64); !ok || v != 1 {
+			t.Fatalf("reserve attempt %d should be idempotent success, got %v", i+1, res)
+		}
+	}
+	card, err := redisClient.EvalCtx(ctx, `return redis.call('zcard', KEYS[1])`, []string{key})
+	if err != nil {
+		t.Fatalf("zcard: %v", err)
+	}
+	if v, ok := card.(int64); !ok || v != 1 {
+		t.Fatalf("same token must only occupy one slot, cardinality=%v", card)
+	}
+	res, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript, []string{key},
+		now, SendCodeQuotaPeriod*1000, 1, "other-token")
+	if err != nil {
+		t.Fatalf("reserve other token: %v", err)
+	}
+	if v, ok := res.(int64); !ok || v != 0 {
+		t.Fatalf("quota should remain exhausted for a new token, got %v", res)
 	}
 }

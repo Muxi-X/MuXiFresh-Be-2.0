@@ -19,25 +19,31 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AccountCenterClient_Register_FullMethodName     = "/accountCenter.accountCenterClient/Register"
-	AccountCenterClient_Login_FullMethodName        = "/accountCenter.accountCenterClient/Login"
-	AccountCenterClient_LoginV2_FullMethodName      = "/accountCenter.accountCenterClient/LoginV2"
-	AccountCenterClient_SetPassword_FullMethodName  = "/accountCenter.accountCenterClient/SetPassword"
-	AccountCenterClient_CcnuLogin_FullMethodName    = "/accountCenter.accountCenterClient/ccnuLogin"
-	AccountCenterClient_SetStudentID_FullMethodName = "/accountCenter.accountCenterClient/SetStudentID"
-	AccountCenterClient_SetEmail_FullMethodName     = "/accountCenter.accountCenterClient/SetEmail"
+	AccountCenterClient_Register_FullMethodName      = "/accountCenter.accountCenterClient/Register"
+	AccountCenterClient_RegisterV2_FullMethodName    = "/accountCenter.accountCenterClient/RegisterV2"
+	AccountCenterClient_Login_FullMethodName         = "/accountCenter.accountCenterClient/Login"
+	AccountCenterClient_LoginV2_FullMethodName       = "/accountCenter.accountCenterClient/LoginV2"
+	AccountCenterClient_SetPassword_FullMethodName   = "/accountCenter.accountCenterClient/SetPassword"
+	AccountCenterClient_SetPasswordV2_FullMethodName = "/accountCenter.accountCenterClient/SetPasswordV2"
+	AccountCenterClient_CcnuLogin_FullMethodName     = "/accountCenter.accountCenterClient/ccnuLogin"
+	AccountCenterClient_SetStudentID_FullMethodName  = "/accountCenter.accountCenterClient/SetStudentID"
+	AccountCenterClient_SetEmail_FullMethodName      = "/accountCenter.accountCenterClient/SetEmail"
 )
 
 // AccountCenterClientClient is the client API for AccountCenterClient service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type AccountCenterClientClient interface {
+	// Register / SetPassword 保留旧协议：API 传 MD5 摘要，RPC 原样落库。
 	Register(ctx context.Context, in *RegisterDataReq, opts ...grpc.CallOption) (*RegisterDataResp, error)
+	// RegisterV2 / SetPasswordV2 传明文密码，由 RPC 生成 bcrypt 哈希。
+	RegisterV2(ctx context.Context, in *RegisterDataReq, opts ...grpc.CallOption) (*RegisterDataResp, error)
 	// Login 保留旧协议：API 传 MD5 摘要，仅用于发布窗口旧 API 兼容。
 	Login(ctx context.Context, in *LoginVerifyReq, opts ...grpc.CallOption) (*LoginVerifyResp, error)
 	// LoginV2 传明文密码，由 RPC 校验存量 MD5 / bcrypt 哈希。
 	LoginV2(ctx context.Context, in *LoginVerifyReq, opts ...grpc.CallOption) (*LoginVerifyResp, error)
 	SetPassword(ctx context.Context, in *SetPasswordReq, opts ...grpc.CallOption) (*SetPasswordResp, error)
+	SetPasswordV2(ctx context.Context, in *SetPasswordReq, opts ...grpc.CallOption) (*SetPasswordResp, error)
 	CcnuLogin(ctx context.Context, in *CcnuLoginReq, opts ...grpc.CallOption) (*CcnuLoginResp, error)
 	SetStudentID(ctx context.Context, in *SetStudentIDReq, opts ...grpc.CallOption) (*SetStudentIDResp, error)
 	SetEmail(ctx context.Context, in *SetEmailReq, opts ...grpc.CallOption) (*SetEmailResp, error)
@@ -55,6 +61,16 @@ func (c *accountCenterClientClient) Register(ctx context.Context, in *RegisterDa
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RegisterDataResp)
 	err := c.cc.Invoke(ctx, AccountCenterClient_Register_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountCenterClientClient) RegisterV2(ctx context.Context, in *RegisterDataReq, opts ...grpc.CallOption) (*RegisterDataResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterDataResp)
+	err := c.cc.Invoke(ctx, AccountCenterClient_RegisterV2_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +101,16 @@ func (c *accountCenterClientClient) SetPassword(ctx context.Context, in *SetPass
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SetPasswordResp)
 	err := c.cc.Invoke(ctx, AccountCenterClient_SetPassword_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountCenterClientClient) SetPasswordV2(ctx context.Context, in *SetPasswordReq, opts ...grpc.CallOption) (*SetPasswordResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetPasswordResp)
+	err := c.cc.Invoke(ctx, AccountCenterClient_SetPasswordV2_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,12 +151,16 @@ func (c *accountCenterClientClient) SetEmail(ctx context.Context, in *SetEmailRe
 // All implementations must embed UnimplementedAccountCenterClientServer
 // for forward compatibility.
 type AccountCenterClientServer interface {
+	// Register / SetPassword 保留旧协议：API 传 MD5 摘要，RPC 原样落库。
 	Register(context.Context, *RegisterDataReq) (*RegisterDataResp, error)
+	// RegisterV2 / SetPasswordV2 传明文密码，由 RPC 生成 bcrypt 哈希。
+	RegisterV2(context.Context, *RegisterDataReq) (*RegisterDataResp, error)
 	// Login 保留旧协议：API 传 MD5 摘要，仅用于发布窗口旧 API 兼容。
 	Login(context.Context, *LoginVerifyReq) (*LoginVerifyResp, error)
 	// LoginV2 传明文密码，由 RPC 校验存量 MD5 / bcrypt 哈希。
 	LoginV2(context.Context, *LoginVerifyReq) (*LoginVerifyResp, error)
 	SetPassword(context.Context, *SetPasswordReq) (*SetPasswordResp, error)
+	SetPasswordV2(context.Context, *SetPasswordReq) (*SetPasswordResp, error)
 	CcnuLogin(context.Context, *CcnuLoginReq) (*CcnuLoginResp, error)
 	SetStudentID(context.Context, *SetStudentIDReq) (*SetStudentIDResp, error)
 	SetEmail(context.Context, *SetEmailReq) (*SetEmailResp, error)
@@ -147,6 +177,9 @@ type UnimplementedAccountCenterClientServer struct{}
 func (UnimplementedAccountCenterClientServer) Register(context.Context, *RegisterDataReq) (*RegisterDataResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method Register not implemented")
 }
+func (UnimplementedAccountCenterClientServer) RegisterV2(context.Context, *RegisterDataReq) (*RegisterDataResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegisterV2 not implemented")
+}
 func (UnimplementedAccountCenterClientServer) Login(context.Context, *LoginVerifyReq) (*LoginVerifyResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method Login not implemented")
 }
@@ -155,6 +188,9 @@ func (UnimplementedAccountCenterClientServer) LoginV2(context.Context, *LoginVer
 }
 func (UnimplementedAccountCenterClientServer) SetPassword(context.Context, *SetPasswordReq) (*SetPasswordResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetPassword not implemented")
+}
+func (UnimplementedAccountCenterClientServer) SetPasswordV2(context.Context, *SetPasswordReq) (*SetPasswordResp, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetPasswordV2 not implemented")
 }
 func (UnimplementedAccountCenterClientServer) CcnuLogin(context.Context, *CcnuLoginReq) (*CcnuLoginResp, error) {
 	return nil, status.Error(codes.Unimplemented, "method CcnuLogin not implemented")
@@ -200,6 +236,24 @@ func _AccountCenterClient_Register_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AccountCenterClientServer).Register(ctx, req.(*RegisterDataReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountCenterClient_RegisterV2_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterDataReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountCenterClientServer).RegisterV2(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountCenterClient_RegisterV2_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountCenterClientServer).RegisterV2(ctx, req.(*RegisterDataReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -254,6 +308,24 @@ func _AccountCenterClient_SetPassword_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AccountCenterClientServer).SetPassword(ctx, req.(*SetPasswordReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountCenterClient_SetPasswordV2_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetPasswordReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountCenterClientServer).SetPasswordV2(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountCenterClient_SetPasswordV2_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountCenterClientServer).SetPasswordV2(ctx, req.(*SetPasswordReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -324,6 +396,10 @@ var AccountCenterClient_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _AccountCenterClient_Register_Handler,
 		},
 		{
+			MethodName: "RegisterV2",
+			Handler:    _AccountCenterClient_RegisterV2_Handler,
+		},
+		{
 			MethodName: "Login",
 			Handler:    _AccountCenterClient_Login_Handler,
 		},
@@ -334,6 +410,10 @@ var AccountCenterClient_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetPassword",
 			Handler:    _AccountCenterClient_SetPassword_Handler,
+		},
+		{
+			MethodName: "SetPasswordV2",
+			Handler:    _AccountCenterClient_SetPasswordV2_Handler,
 		},
 		{
 			MethodName: "ccnuLogin",

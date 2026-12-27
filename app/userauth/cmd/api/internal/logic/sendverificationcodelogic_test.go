@@ -19,12 +19,17 @@ import (
 )
 
 func newSendVerificationCodeLogic(t *testing.T, queue *mailer.Mailer) (*SendVerificationCodeLogic, *miniredis.Miniredis) {
+	return newSendVerificationCodeLogicWithEnforce(t, queue, true)
+}
+
+func newSendVerificationCodeLogicWithEnforce(t *testing.T, queue *mailer.Mailer, enforce bool) (*SendVerificationCodeLogic, *miniredis.Miniredis) {
 	t.Helper()
 
 	server := miniredis.RunT(t)
 	cfg := config.Config{
-		EmailCodeExpired: 10,
-		CaptchaConf:      &config.CaptchaConf{},
+		EmailCodeExpired:       10,
+		CaptchaConf:            &config.CaptchaConf{},
+		EnforceSendCodeCaptcha: enforce,
 	}
 	svcCtx := &svc.ServiceContext{
 		Config:      cfg,
@@ -33,6 +38,10 @@ func newSendVerificationCodeLogic(t *testing.T, queue *mailer.Mailer) (*SendVeri
 	}
 	// code.Load 注入的是包级 Redis 客户端，同一进程内后续用例会复用最新值。
 	code.Load(cfg, svcCtx)
+
+	prevVerify := verifyCaptcha
+	verifyCaptcha = func(id, answer string) (bool, error) { return true, nil }
+	t.Cleanup(func() { verifyCaptcha = prevVerify })
 
 	return NewSendVerificationCodeLogic(context.Background(), svcCtx), server
 }
@@ -44,8 +53,10 @@ func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
 	logic, server := newSendVerificationCodeLogic(t, queue)
 
 	_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
-		Email: "user@example.com",
-		Type:  globalKey.Register,
+		Email:      "user@example.com",
+		Type:       globalKey.Register,
+		ImageID:    "img1",
+		VerifyCode: "1234",
 	})
 	if err == nil {
 		t.Fatal("expected an error when the queue is closed")
@@ -64,6 +75,99 @@ func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
 	if server.Exists(globalKey.Register + "user@example.com") {
 		t.Fatal("verification code must be rolled back when it cannot be enqueued")
 	}
+	quotaKey := code.SendCodeQuotaPrefix + "user@example.com"
+	if server.Exists(quotaKey) {
+		if v, err := server.Get(quotaKey); err != nil || v != "0" {
+			t.Fatalf("failed enqueue must release send quota, value=%q err=%v", v, err)
+		}
+	}
+}
+
+func TestSendVerificationCodeQuotaCountsOnlySuccessfulValidation(t *testing.T) {
+	queue := mailer.NewWithSender(10, 2, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, _ := newSendVerificationCodeLogic(t, queue)
+
+	// 非法邮箱在参数校验阶段失败，不应占用实际发码配额。
+	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "not-an-email",
+		Type:  globalKey.Register,
+	}); err == nil {
+		t.Fatal("expected invalid email error")
+	}
+
+	for i := 0; i < code.SendCodeQuota; i++ {
+		if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+			Email:      "quota@example.com",
+			Type:       globalKey.Register,
+			ImageID:    "img1",
+			VerifyCode: "1234",
+		}); err != nil {
+			t.Fatalf("send %d should succeed, got: %v", i+1, err)
+		}
+	}
+
+	_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email:      "quota@example.com",
+		Type:       globalKey.Register,
+		ImageID:    "img1",
+		VerifyCode: "1234",
+	})
+	if err == nil {
+		t.Fatal("expected send code quota error")
+	}
+	var codeErr *xerr.CodeError
+	if !errors.As(err, &codeErr) {
+		t.Fatalf("expected CodeError, got %T: %v", err, err)
+	}
+	if codeErr.GetErrMsg() != "验证码发送过于频繁，请稍后重试" {
+		t.Fatalf("unexpected quota message: %q", codeErr.GetErrMsg())
+	}
+	if codeErr.GetErrCode() != xerr.TOO_MANY_REQUESTS_ERROR {
+		t.Fatalf("unexpected quota code: %d", codeErr.GetErrCode())
+	}
+
+	// 配额按邮箱统计，其他邮箱不受影响。
+	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email:      "other@example.com",
+		Type:       globalKey.Register,
+		ImageID:    "img1",
+		VerifyCode: "1234",
+	}); err != nil {
+		t.Fatalf("other email should not share quota, got: %v", err)
+	}
+}
+
+func TestSendVerificationCodeBadCaptchaDoesNotConsumeQuota(t *testing.T) {
+	queue := mailer.NewWithSender(10, 2, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, _ := newSendVerificationCodeLogic(t, queue)
+	verifyCaptcha = func(id, answer string) (bool, error) { return answer == "1234", nil }
+
+	// 填错图形验证码不进入实际发码配额。
+	for i := 0; i < code.SendCodeQuota+1; i++ {
+		_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+			Email:      "captcha@example.com",
+			Type:       globalKey.Register,
+			ImageID:    "img1",
+			VerifyCode: "wrong",
+		})
+		if err == nil {
+			t.Fatalf("attempt %d: expected captcha error", i+1)
+		}
+	}
+
+	// 之前的错误尝试没有扣减额度，正确验证码仍可正常发码。
+	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email:      "captcha@example.com",
+		Type:       globalKey.Register,
+		ImageID:    "img1",
+		VerifyCode: "1234",
+	}); err != nil {
+		t.Fatalf("valid captcha should still be allowed, got: %v", err)
+	}
 }
 
 func TestSendVerificationCodeKeepsCodeWhenEnqueued(t *testing.T) {
@@ -78,8 +182,10 @@ func TestSendVerificationCodeKeepsCodeWhenEnqueued(t *testing.T) {
 	logic, server := newSendVerificationCodeLogic(t, queue)
 
 	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
-		Email: "user@example.com",
-		Type:  globalKey.Register,
+		Email:      "user@example.com",
+		Type:       globalKey.Register,
+		ImageID:    "img1",
+		VerifyCode: "1234",
 	}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -95,5 +201,106 @@ func TestSendVerificationCodeKeepsCodeWhenEnqueued(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("message was not delivered")
+	}
+}
+
+func TestSendVerificationCodeRejectsBadCaptcha(t *testing.T) {
+	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, server := newSendVerificationCodeLogic(t, queue)
+	verifyCaptcha = func(id, answer string) (bool, error) { return false, nil }
+
+	_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email:      "user@example.com",
+		Type:       globalKey.Register,
+		ImageID:    "img1",
+		VerifyCode: "wrong",
+	})
+	if err == nil {
+		t.Fatal("expected bad captcha to be rejected")
+	}
+	var codeErr *xerr.CodeError
+	if !errors.As(err, &codeErr) || codeErr.GetErrCode() != xerr.VERIFY_CODE_ERROR {
+		t.Fatalf("expected VERIFY_CODE_ERROR, got %v", err)
+	}
+	if server.Exists(globalKey.Register + "user@example.com") {
+		t.Fatal("verification code must not be stored when captcha fails")
+	}
+}
+
+func TestSendVerificationCodeRejectsEmptyCaptcha(t *testing.T) {
+	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, server := newSendVerificationCodeLogic(t, queue)
+	// 即使底层验证函数误判为 true，空字段也必须在逻辑层被拦下。
+	verifyCaptcha = func(id, answer string) (bool, error) { return true, nil }
+
+	_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "user@example.com",
+		Type:  globalKey.Register,
+	})
+	if err == nil {
+		t.Fatal("expected empty captcha fields to be rejected")
+	}
+	var codeErr *xerr.CodeError
+	if !errors.As(err, &codeErr) || codeErr.GetErrCode() != xerr.VERIFY_CODE_ERROR {
+		t.Fatalf("expected VERIFY_CODE_ERROR, got %v", err)
+	}
+	if server.Exists(globalKey.Register + "user@example.com") {
+		t.Fatal("verification code must not be stored when captcha is empty")
+	}
+}
+
+func TestSendVerificationCodeCaptchaSingleFieldAndStoreError(t *testing.T) {
+	queue := mailer.NewWithSender(10, 2, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, server := newSendVerificationCodeLogic(t, queue)
+	verifyCaptcha = func(id, answer string) (bool, error) { return true, nil }
+
+	for _, req := range []*types.SendEmailCodeReq{
+		{Email: "user@example.com", Type: globalKey.Register, VerifyCode: "1234"},
+		{Email: "user@example.com", Type: globalKey.Register, ImageID: "img1"},
+	} {
+		_, err := logic.SendVerificationCode(req)
+		var codeErr *xerr.CodeError
+		if !errors.As(err, &codeErr) || codeErr.GetErrCode() != xerr.VERIFY_CODE_ERROR {
+			t.Fatalf("missing single captcha field must return VERIFY_CODE_ERROR, got %v", err)
+		}
+	}
+
+	// 图形验证码存储/Redis 异常应归类为服务繁忙，而不是验证码错误。
+	verifyCaptcha = func(id, answer string) (bool, error) { return false, errors.New("redis down") }
+	_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "user@example.com", Type: globalKey.Register, ImageID: "img1", VerifyCode: "1234",
+	})
+	var codeErr *xerr.CodeError
+	if !errors.As(err, &codeErr) || codeErr.GetErrCode() != xerr.SERVER_COMMON_ERROR || codeErr.GetErrMsg() != "验证服务繁忙，请稍后重试" {
+		t.Fatalf("captcha store error must map to server busy, got %v", err)
+	}
+	if server.Exists(globalKey.Register + "user@example.com") {
+		t.Fatal("verification code must not be stored when captcha store fails")
+	}
+}
+
+func TestSendVerificationCodeSkipsCaptchaWhenNotEnforced(t *testing.T) {
+	queue := mailer.NewWithSender(10, 2, func(mailbox, typ, code string, expireMinutes int) error { return nil })
+	t.Cleanup(queue.Close)
+
+	logic, server := newSendVerificationCodeLogicWithEnforce(t, queue, false)
+	verifyCaptcha = func(id, answer string) (bool, error) {
+		t.Fatal("captcha must not be verified when enforcement is disabled")
+		return false, nil
+	}
+	if _, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "legacy@example.com",
+		Type:  globalKey.Register,
+	}); err != nil {
+		t.Fatalf("legacy request without captcha should succeed when disabled, got %v", err)
+	}
+	if !server.Exists(globalKey.Register + "legacy@example.com") {
+		t.Fatal("verification code should be stored for legacy request")
 	}
 }

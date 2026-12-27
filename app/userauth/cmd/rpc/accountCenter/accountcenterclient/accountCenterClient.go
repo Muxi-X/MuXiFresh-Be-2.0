@@ -28,9 +28,11 @@ type (
 
 	AccountCenterClient interface {
 		Register(ctx context.Context, in *RegisterDataReq, opts ...grpc.CallOption) (*RegisterDataResp, error)
+		RegisterV2(ctx context.Context, in *RegisterDataReq, opts ...grpc.CallOption) (*RegisterDataResp, error)
 		Login(ctx context.Context, in *LoginVerifyReq, opts ...grpc.CallOption) (*LoginVerifyResp, error)
 		LoginV2(ctx context.Context, in *LoginVerifyReq, opts ...grpc.CallOption) (*LoginVerifyResp, error)
 		SetPassword(ctx context.Context, in *SetPasswordReq, opts ...grpc.CallOption) (*SetPasswordResp, error)
+		SetPasswordV2(ctx context.Context, in *SetPasswordReq, opts ...grpc.CallOption) (*SetPasswordResp, error)
 		CcnuLogin(ctx context.Context, in *CcnuLoginReq, opts ...grpc.CallOption) (*CcnuLoginResp, error)
 		SetStudentID(ctx context.Context, in *SetStudentIDReq, opts ...grpc.CallOption) (*SetStudentIDResp, error)
 		SetEmail(ctx context.Context, in *SetEmailReq, opts ...grpc.CallOption) (*SetEmailResp, error)
@@ -52,6 +54,11 @@ func (m *defaultAccountCenterClient) Register(ctx context.Context, in *RegisterD
 	return client.Register(ctx, in, opts...)
 }
 
+func (m *defaultAccountCenterClient) RegisterV2(ctx context.Context, in *RegisterDataReq, opts ...grpc.CallOption) (*RegisterDataResp, error) {
+	client := pb.NewAccountCenterClientClient(m.cli.Conn())
+	return client.RegisterV2(ctx, in, opts...)
+}
+
 func (m *defaultAccountCenterClient) Login(ctx context.Context, in *LoginVerifyReq, opts ...grpc.CallOption) (*LoginVerifyResp, error) {
 	client := pb.NewAccountCenterClientClient(m.cli.Conn())
 	return client.Login(ctx, in, opts...)
@@ -65,6 +72,11 @@ func (m *defaultAccountCenterClient) LoginV2(ctx context.Context, in *LoginVerif
 func (m *defaultAccountCenterClient) SetPassword(ctx context.Context, in *SetPasswordReq, opts ...grpc.CallOption) (*SetPasswordResp, error) {
 	client := pb.NewAccountCenterClientClient(m.cli.Conn())
 	return client.SetPassword(ctx, in, opts...)
+}
+
+func (m *defaultAccountCenterClient) SetPasswordV2(ctx context.Context, in *SetPasswordReq, opts ...grpc.CallOption) (*SetPasswordResp, error) {
+	client := pb.NewAccountCenterClientClient(m.cli.Conn())
+	return client.SetPasswordV2(ctx, in, opts...)
 }
 
 func (m *defaultAccountCenterClient) CcnuLogin(ctx context.Context, in *CcnuLoginReq, opts ...grpc.CallOption) (*CcnuLoginResp, error) {

@@ -43,7 +43,7 @@ func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err erro
 		Email:    req.UserName,
 		Password: req.Password,
 	})
-	if shouldFallbackToLegacy(err) {
+	if shouldFallbackToLegacyRead(err) {
 		legacyResp, legacyErr := legacyLogin()
 		switch {
 		case legacyErr == nil:

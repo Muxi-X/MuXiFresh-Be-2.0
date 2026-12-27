@@ -2,6 +2,7 @@ package logic
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
@@ -20,6 +21,29 @@ func newLoginTestService(client *fakeAccountCenter) *svc.ServiceContext {
 	return &svc.ServiceContext{Config: cfg, AccountCenterClient: client}
 }
 
+func TestLoginForwardsLegacyLongPasswordToRPC(t *testing.T) {
+	// 旧 MD5 账号可能存在超过 bcrypt 72 字节上限的密码，API 层不能提前拒绝。
+	client := &fakeAccountCenter{}
+	l := NewLoginLogic(context.Background(), newLoginTestService(client))
+
+	resp, err := l.Login(&types.LoginReq{
+		UserName: "user@example.com",
+		Password: strings.Repeat("中", 25),
+	})
+	if err != nil {
+		t.Fatalf("long password should be forwarded to RPC: %v", err)
+	}
+	if client.loginV2Called != 1 {
+		t.Fatalf("expected RPC LoginV2 to be called once, got %d", client.loginV2Called)
+	}
+	if client.lastPasswordV2 != strings.Repeat("中", 25) {
+		t.Fatalf("LoginV2 must receive plaintext password, got %q", client.lastPasswordV2)
+	}
+	if resp == nil || resp.Token == "" {
+		t.Fatal("expected a JWT token")
+	}
+}
+
 func TestLoginUsesV2PlaintextProtocol(t *testing.T) {
 	client := &fakeAccountCenter{}
 	l := NewLoginLogic(context.Background(), newLoginTestService(client))
@@ -28,9 +52,6 @@ func TestLoginUsesV2PlaintextProtocol(t *testing.T) {
 	}
 	if client.loginV2Called != 1 || client.loginCalled != 0 {
 		t.Fatalf("expected LoginV2 only, v2=%d legacy=%d", client.loginV2Called, client.loginCalled)
-	}
-	if client.lastPasswordV2 != "pw" {
-		t.Fatalf("LoginV2 must receive plaintext, got %q", client.lastPasswordV2)
 	}
 }
 

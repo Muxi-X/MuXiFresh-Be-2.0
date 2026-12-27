@@ -8,17 +8,21 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// shouldFallbackToLegacy 判断 V2 RPC 的失败是否属于发布窗口内旧实例/熔断导致，
-// 从而可以单请求降级到旧协议（由调用方确保旧协议只接收 MD5 摘要）。业务错误
-// （例如密码错误、邮箱已注册）不做降级，避免掩盖真实结果或重复执行写入。
-func shouldFallbackToLegacy(err error) bool {
+// shouldFallbackToLegacyWrite 用于 RegisterV2 / SetPasswordV2 等写操作：只有确认
+// 请求未发送到服务端（旧方法不存在或本地熔断直接拒绝）才降级，避免服务端已提交
+// 但响应丢失时再次写入 MD5 摘要或误报邮箱已注册。
+func shouldFallbackToLegacyWrite(err error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, breaker.ErrServiceUnavailable) {
 		return true
 	}
-	// 只对明确未执行到新方法（旧实例 Unimplemented）或本地 breaker 直接拒绝降级；
-	// Unavailable/DeadlineExceeded/DataLoss 可能已执行，读请求也避免误判。
 	return status.Code(err) == codes.Unimplemented
+}
+
+// shouldFallbackToLegacyRead 用于只读 Login：只对明确未执行到新方法（旧实例
+// Unimplemented）或本地 breaker 直接拒绝降级，避免瞬时 RPC 异常误报凭据错误。
+func shouldFallbackToLegacyRead(err error) bool {
+	return shouldFallbackToLegacyWrite(err)
 }

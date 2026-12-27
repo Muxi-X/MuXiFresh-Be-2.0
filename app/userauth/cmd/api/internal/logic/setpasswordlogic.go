@@ -4,6 +4,7 @@ import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/accountcenterclient"
 	"MuXiFresh-Be-2.0/common/ctxData"
 	"MuXiFresh-Be-2.0/common/tool"
+	"MuXiFresh-Be-2.0/common/xerr"
 	"context"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
@@ -28,10 +29,24 @@ func NewSetPasswordLogic(ctx context.Context, svcCtx *svc.ServiceContext) *SetPa
 
 func (l *SetPasswordLogic) SetPassword(req *types.SetPasswordReq) (resp *types.SetPasswordResp, err error) {
 
-	setPasswordResp, err := l.svcCtx.AccountCenterClient.SetPassword(l.ctx, &accountcenterclient.SetPasswordReq{
-		Email:    tool.NormalizeEmail(ctxData.GetEmailFromCtx(l.ctx)),
-		Password: tool.EncryptedPasswordMD5(req.Password),
+	if tool.PasswordTooLong(req.Password) {
+		return nil, xerr.NewErrCodeMsg(xerr.REUQEST_PARAM_ERROR, "密码长度不能超过72字节")
+	}
+	email := tool.NormalizeEmail(ctxData.GetEmailFromCtx(l.ctx))
+	legacySetPassword := func() (*accountcenterclient.SetPasswordResp, error) {
+		// 旧 SetPassword 只接受 MD5 摘要，降级时必须先本地哈希，不能发送明文。
+		return l.svcCtx.AccountCenterClient.SetPassword(l.ctx, &accountcenterclient.SetPasswordReq{
+			Email:    email,
+			Password: tool.EncryptedPasswordMD5(req.Password),
+		})
+	}
+	setPasswordResp, err := l.svcCtx.AccountCenterClient.SetPasswordV2(l.ctx, &accountcenterclient.SetPasswordReq{
+		Email:    email,
+		Password: req.Password,
 	})
+	if shouldFallbackToLegacyWrite(err) {
+		setPasswordResp, err = legacySetPassword()
+	}
 	if err != nil {
 		return nil, err
 	}

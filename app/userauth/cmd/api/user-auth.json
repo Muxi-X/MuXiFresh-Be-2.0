@@ -456,6 +456,12 @@
         },
         "type": {
           "type": "string"
+        },
+        "image_id": {
+          "type": "string"
+        },
+        "verify_code": {
+          "type": "string"
         }
       },
       "title": "SendEmailCodeReq",
