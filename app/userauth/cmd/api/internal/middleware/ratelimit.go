@@ -3,6 +3,8 @@ package middleware
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"path"
@@ -34,17 +36,43 @@ var defaultRules = map[string]rule{
 	"/api/v2/auth/get-captcha":            {period: 60, quota: 20},
 }
 
+// defaultTrustedProxyCIDRs 仅在未显式配置可信代理时使用，保持既有 Caddy -> gateway
+// -> userauth 内网链路兼容；生产应通过 TrustedProxyCIDRs 收窄到实际代理网段。
+var defaultTrustedProxyCIDRs = []string{
+	"127.0.0.0/8", "::1/128",
+	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+	"100.64.0.0/10", "169.254.0.0/16", "fe80::/10", "fc00::/7",
+}
+
 // RateLimiter 基于 Redis 固定窗口计数做分布式限速。
 type RateLimiter struct {
 	limiters map[string]*limit.PeriodLimit
+	// trustedProxies 是显式配置的可信代理网段；strictTrusted 表示配置过显式网段，
+	// 此时从右向左跳过所有可信代理跳，首个非可信地址才是客户端 IP。
+	trustedProxies []*net.IPNet
+	strictTrusted  bool
 }
 
-func NewRateLimiter(redisClient *redis.Redis) *RateLimiter {
+func NewRateLimiter(redisClient *redis.Redis, trustedProxyCIDRs ...string) (*RateLimiter, error) {
+	strict := len(trustedProxyCIDRs) > 0
+	cidrs := defaultTrustedProxyCIDRs
+	if strict {
+		cidrs = trustedProxyCIDRs
+	}
+	trusted, err := parseTrustedProxyCIDRs(cidrs)
+	if err != nil {
+		return nil, err
+	}
+
 	limiters := make(map[string]*limit.PeriodLimit, len(defaultRules))
 	for path, r := range defaultRules {
 		limiters[path] = limit.NewPeriodLimit(r.period, r.quota, redisClient, "ratelimit:userauth:"+path+":")
 	}
-	return &RateLimiter{limiters: limiters}
+	return &RateLimiter{
+		limiters:       limiters,
+		trustedProxies: trusted,
+		strictTrusted:  strict,
+	}, nil
 }
 
 func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
@@ -56,14 +84,19 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		state, err := limiter.TakeCtx(r.Context(), ClientIP(r))
+		state, err := limiter.TakeCtx(r.Context(), clientIP(r, rl.trustedProxies, rl.strictTrusted))
 		if err != nil {
-			// Redis 不可用时 fail closed，避免限速失效期间被批量爆破。
+			// Redis 不可用时 fail closed，返回 503 便于监控区分基础设施故障与真实超限。
 			logx.WithContext(r.Context()).Errorf("rate limit check failed for %s: %v", cleanPath, err)
-			writeTooManyRequests(w, cleanPath)
+			writeServiceUnavailable(w)
 			return
 		}
-		if state == limit.OverQuota || state == limit.Unknown {
+		if state == limit.Unknown {
+			logx.WithContext(r.Context()).Errorf("rate limit returned unknown state for %s", cleanPath)
+			writeServiceUnavailable(w)
+			return
+		}
+		if state == limit.OverQuota {
 			writeTooManyRequests(w, cleanPath)
 			return
 		}
@@ -72,17 +105,20 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // ClientIP 解析真实客户端 IP。生产链路为 Caddy -> gateway -> userauth：
-// Caddy 写入客户端 IP，gateway 的 ReverseProxy 又会追加一跳内网代理地址。
-// 仅在直连对端是内网/本机代理时采信 XFF：只剥离末尾一跳内网代理地址，
-// 从右向左取第一个合法地址（允许为内网客户端）；非法片段跳过，
-// 无可用地址时回落 RemoteAddr。
+// Caddy 写入客户端 IP，gateway 的 ReverseProxy 又会追加一跳代理地址。
+// 仅在直连对端属于可信代理时采信 XFF；显式配置可信代理网段时跳过所有可信跳，
+// 未配置时保留原先"只剥离末尾一跳"的兼容行为；非法片段跳过，无可用地址时回落 RemoteAddr。
 func ClientIP(r *http.Request) string {
+	return clientIP(r, mustParseTrustedProxyCIDRs(defaultTrustedProxyCIDRs), false)
+}
+
+func clientIP(r *http.Request, trusted []*net.IPNet, strict bool) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || host == "" {
 		host = r.RemoteAddr
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !isInternalIP(ip) {
+	if ip == nil || !containsIP(trusted, ip) {
 		return host
 	}
 	xff := r.Header.Get("X-Forwarded-For")
@@ -90,17 +126,25 @@ func ClientIP(r *http.Request) string {
 		return host
 	}
 	parts := strings.Split(xff, ",")
-	// 生产链路为 Caddy -> gateway -> userauth，gateway 会在 XFF 末尾追加一跳
-	// 内网代理地址。只剥离这一跳并取右侧第一个合法地址，避免全内网链回退到
-	// 最左侧被伪造值；非法片段不参与计算。
-	last := strings.TrimSpace(parts[len(parts)-1])
-	lastIP := net.ParseIP(last)
-	if lastIP == nil || !isInternalIP(lastIP) {
+	if strict {
+		for i := len(parts) - 1; i >= 0; i-- {
+			parsed := net.ParseIP(strings.TrimSpace(parts[i]))
+			if parsed == nil || containsIP(trusted, parsed) {
+				continue
+			}
+			return parsed.String()
+		}
+		return host
+	}
+
+	// 兼容默认路径：末尾一跳应为可信代理，跳过它后取右侧第一个合法地址；
+	// 非法片段不参与计算，避免回退到最左侧可伪造值。
+	last := net.ParseIP(strings.TrimSpace(parts[len(parts)-1]))
+	if last == nil || !containsIP(trusted, last) {
 		return host
 	}
 	for i := len(parts) - 2; i >= 0; i-- {
-		candidate := strings.TrimSpace(parts[i])
-		parsed := net.ParseIP(candidate)
+		parsed := net.ParseIP(strings.TrimSpace(parts[i]))
 		if parsed == nil {
 			continue
 		}
@@ -109,13 +153,51 @@ func ClientIP(r *http.Request) string {
 	return host
 }
 
-func isInternalIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-		return true
+func parseTrustedProxyCIDRs(entries []string) ([]*net.IPNet, error) {
+	nets := make([]*net.IPNet, 0, len(entries))
+	for _, entry := range entries {
+		for _, raw := range strings.Split(entry, ",") {
+			cidr := strings.TrimSpace(raw)
+			if cidr == "" {
+				continue
+			}
+			if ip := net.ParseIP(cidr); ip != nil {
+				bits := 128
+				if ip.To4() != nil {
+					ip = ip.To4()
+					bits = 32
+				}
+				nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+				continue
+			}
+			_, network, err := net.ParseCIDR(cidr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", cidr, err)
+			}
+			nets = append(nets, network)
+		}
 	}
-	// CGNAT 100.64.0.0/10 也可能出现在校园/运营商内网链路上。
-	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
-	return cgnat.Contains(ip)
+	if len(nets) == 0 {
+		return nil, errors.New("trusted proxy CIDR list is empty")
+	}
+	return nets, nil
+}
+
+func mustParseTrustedProxyCIDRs(entries []string) []*net.IPNet {
+	nets, err := parseTrustedProxyCIDRs(entries)
+	if err != nil {
+		panic(err)
+	}
+	return nets
+}
+
+func containsIP(nets []*net.IPNet, ip net.IP) bool {
+	for _, network := range nets {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeTooManyRequests(w http.ResponseWriter, path string) {
@@ -123,8 +205,16 @@ func writeTooManyRequests(w http.ResponseWriter, path string) {
 	if path == "/api/v2/auth/send-verification-code" {
 		msg = "验证码请求过于频繁，请稍后重试"
 	}
+	writeJSONError(w, http.StatusTooManyRequests, msg)
+}
+
+func writeServiceUnavailable(w http.ResponseWriter) {
+	writeJSONError(w, http.StatusServiceUnavailable, "服务繁忙，请稍后重试")
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusTooManyRequests)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"code": -1,
 		"msg":  msg,

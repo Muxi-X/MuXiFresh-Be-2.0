@@ -17,12 +17,16 @@ import (
 // fakeAccountCenter records calls and returns the configured error, so the
 // caller-level failure/retry behaviour can be exercised without a live RPC.
 type fakeAccountCenter struct {
-	registerErr error
-	setEmailErr error
-	registered  int
-	setEmail    int
-	loginCalled int
-	loginID     string
+	registerErr    error
+	setEmailErr    error
+	registered     int
+	setEmail       int
+	loginCalled    int
+	loginV2Called  int
+	loginV2Err     error
+	loginID        string
+	lastLegacyPass string
+	lastPasswordV2 string
 }
 
 func (f *fakeAccountCenter) Register(context.Context, *accountcenterclient.RegisterDataReq, ...grpc.CallOption) (*accountcenterclient.RegisterDataResp, error) {
@@ -33,13 +37,27 @@ func (f *fakeAccountCenter) Register(context.Context, *accountcenterclient.Regis
 	return &accountcenterclient.RegisterDataResp{ID: "507f1f77bcf86cd799439011"}, nil
 }
 
-func (f *fakeAccountCenter) Login(context.Context, *accountcenterclient.LoginVerifyReq, ...grpc.CallOption) (*accountcenterclient.LoginVerifyResp, error) {
-	f.loginCalled++
+func (f *fakeAccountCenter) loginResponse() *accountcenterclient.LoginVerifyResp {
 	id := f.loginID
 	if id == "" {
 		id = "507f1f77bcf86cd799439011"
 	}
-	return &accountcenterclient.LoginVerifyResp{ID: id}, nil
+	return &accountcenterclient.LoginVerifyResp{ID: id}
+}
+
+func (f *fakeAccountCenter) Login(_ context.Context, in *accountcenterclient.LoginVerifyReq, _ ...grpc.CallOption) (*accountcenterclient.LoginVerifyResp, error) {
+	f.loginCalled++
+	f.lastLegacyPass = in.Password
+	return f.loginResponse(), nil
+}
+
+func (f *fakeAccountCenter) LoginV2(_ context.Context, in *accountcenterclient.LoginVerifyReq, _ ...grpc.CallOption) (*accountcenterclient.LoginVerifyResp, error) {
+	f.loginV2Called++
+	f.lastPasswordV2 = in.Password
+	if f.loginV2Err != nil {
+		return nil, f.loginV2Err
+	}
+	return f.loginResponse(), nil
 }
 
 func (f *fakeAccountCenter) SetPassword(context.Context, *accountcenterclient.SetPasswordReq, ...grpc.CallOption) (*accountcenterclient.SetPasswordResp, error) {

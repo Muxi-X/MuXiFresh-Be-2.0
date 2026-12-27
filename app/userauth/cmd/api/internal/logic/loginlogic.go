@@ -3,8 +3,11 @@ package logic
 import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/accountcenterclient"
 	"MuXiFresh-Be-2.0/common/ctxData"
+	"MuXiFresh-Be-2.0/common/tool"
 	"context"
 	"github.com/golang-jwt/jwt/v4"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
@@ -28,10 +31,18 @@ func NewLoginLogic(ctx context.Context, svcCtx *svc.ServiceContext) *LoginLogic 
 }
 
 func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err error) {
-	loginResp, err := l.svcCtx.AccountCenterClient.Login(l.ctx, &accountcenterclient.LoginVerifyReq{
+
+	loginResp, err := l.svcCtx.AccountCenterClient.LoginV2(l.ctx, &accountcenterclient.LoginVerifyReq{
 		Email:    req.UserName,
 		Password: req.Password,
 	})
+	if status.Code(err) == codes.Unimplemented {
+		// 发布窗口内可能命中尚未升级的旧 RPC：旧 Login 只接受 MD5 摘要。
+		loginResp, err = l.svcCtx.AccountCenterClient.Login(l.ctx, &accountcenterclient.LoginVerifyReq{
+			Email:    req.UserName,
+			Password: tool.EncryptedPasswordMD5(req.Password),
+		})
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -21,8 +21,15 @@ func PasswordTooLong(password string) bool {
 	return len([]byte(password)) > MaxPasswordBytes
 }
 
+// dummyEqualizePassword 用于超长输入时的等耗时对比：bcrypt 对超过 72 字节的密码
+// 会直接返回错误而不执行哈希计算，因此必须换成固定合法长度输入才能消耗同等 CPU。
+const dummyEqualizePassword = "dummy-password-for-timing-equalization"
+
 // EqualizePasswordTiming 与一次真实 bcrypt 校验保持相近耗时，仅供登录失败路径调用。
 func EqualizePasswordTiming(password string) {
+	if PasswordTooLong(password) {
+		password = dummyEqualizePassword
+	}
 	_ = bcrypt.CompareHashAndPassword([]byte(dummyBcryptHash), []byte(password))
 }
 

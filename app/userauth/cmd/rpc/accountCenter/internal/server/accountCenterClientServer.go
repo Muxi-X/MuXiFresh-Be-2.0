@@ -32,6 +32,11 @@ func (s *AccountCenterClientServer) Login(ctx context.Context, in *pb.LoginVerif
 	return l.Login(in)
 }
 
+func (s *AccountCenterClientServer) LoginV2(ctx context.Context, in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error) {
+	l := logic.NewLoginLogic(ctx, s.svcCtx)
+	return l.LoginV2(in)
+}
+
 func (s *AccountCenterClientServer) SetPassword(ctx context.Context, in *pb.SetPasswordReq) (*pb.SetPasswordResp, error) {
 	l := logic.NewSetPasswordLogic(ctx, s.svcCtx)
 	return l.SetPassword(in)
