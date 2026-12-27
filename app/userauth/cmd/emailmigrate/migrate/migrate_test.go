@@ -381,7 +381,6 @@ func TestRun_UnsetsOnlyMatchingRawDomain(t *testing.T) {
 // 用驱动的 mock deployment 核对实际发出的 find/update，避免只验证分组逻辑。
 func TestUnsetEmailsCommands(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("只摘除旧账号下的匹配邮箱", func(mt *mtest.T) {
 		old, match, other := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
 		mt.AddMockResponses(

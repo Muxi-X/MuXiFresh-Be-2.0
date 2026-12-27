@@ -6,6 +6,7 @@ import (
 	"MuXiFresh-Be-2.0/common/tool"
 	"context"
 	"github.com/golang-jwt/jwt/v4"
+	"google.golang.org/grpc/status"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
@@ -43,7 +44,17 @@ func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err erro
 		Password: req.Password,
 	})
 	if shouldFallbackToLegacy(err) {
-		loginResp, err = legacyLogin()
+		originalErr := err
+		legacyResp, legacyErr := legacyLogin()
+		switch {
+		case legacyErr == nil:
+			loginResp, err = legacyResp, nil
+		case isInvalidCredentialsError(legacyErr):
+			err = legacyErr
+		default:
+			// 降级请求也失败时保留原始 V2 服务错误，避免用旧协议错误覆盖。
+			_ = originalErr
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -55,6 +66,19 @@ func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err erro
 	}
 
 	return &types.LoginResp{Token: token}, nil
+}
+
+func isInvalidCredentialsError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err.Error() == "email or password is wrong" {
+		return true
+	}
+	if st, ok := status.FromError(err); ok {
+		return st.Message() == "email or password is wrong"
+	}
+	return false
 }
 
 // @secretKey: JWT 加解密密钥

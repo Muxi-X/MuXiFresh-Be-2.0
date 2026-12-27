@@ -18,10 +18,7 @@ func shouldFallbackToLegacy(err error) bool {
 	if errors.Is(err, breaker.ErrServiceUnavailable) {
 		return true
 	}
-	switch status.Code(err) {
-	case codes.Unimplemented, codes.Unavailable, codes.DeadlineExceeded, codes.DataLoss:
-		return true
-	default:
-		return false
-	}
+	// 只对明确未执行到新方法（旧实例 Unimplemented）或本地 breaker 直接拒绝降级；
+	// Unavailable/DeadlineExceeded/DataLoss 可能已执行，读请求也避免误判。
+	return status.Code(err) == codes.Unimplemented
 }

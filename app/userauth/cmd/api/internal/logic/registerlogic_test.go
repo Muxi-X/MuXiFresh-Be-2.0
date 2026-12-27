@@ -22,6 +22,7 @@ type fakeAccountCenter struct {
 	registered     int
 	setEmail       int
 	loginCalled    int
+	loginErr       error
 	loginV2Called  int
 	loginV2Err     error
 	lastLegacyPass string
@@ -39,6 +40,9 @@ func (f *fakeAccountCenter) Register(context.Context, *accountcenterclient.Regis
 func (f *fakeAccountCenter) Login(_ context.Context, in *accountcenterclient.LoginVerifyReq, _ ...grpc.CallOption) (*accountcenterclient.LoginVerifyResp, error) {
 	f.loginCalled++
 	f.lastLegacyPass = in.Password
+	if f.loginErr != nil {
+		return nil, f.loginErr
+	}
 	return &accountcenterclient.LoginVerifyResp{ID: "507f1f77bcf86cd799439011"}, nil
 }
 
