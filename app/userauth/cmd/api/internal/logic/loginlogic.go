@@ -31,17 +31,26 @@ func NewLoginLogic(ctx context.Context, svcCtx *svc.ServiceContext) *LoginLogic 
 }
 
 func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err error) {
-
-	loginResp, err := l.svcCtx.AccountCenterClient.LoginV2(l.ctx, &accountcenterclient.LoginVerifyReq{
-		Email:    req.UserName,
-		Password: req.Password,
-	})
-	if status.Code(err) == codes.Unimplemented {
-		// 发布窗口内可能命中尚未升级的旧 RPC：旧 Login 只接受 MD5 摘要。
-		loginResp, err = l.svcCtx.AccountCenterClient.Login(l.ctx, &accountcenterclient.LoginVerifyReq{
+	var loginResp *accountcenterclient.LoginVerifyResp
+	legacyLogin := func() (*accountcenterclient.LoginVerifyResp, error) {
+		// 旧 Login 只接受旧 API 计算的 MD5 摘要，不能把明文发给旧 RPC。
+		return l.svcCtx.AccountCenterClient.Login(l.ctx, &accountcenterclient.LoginVerifyReq{
 			Email:    req.UserName,
 			Password: tool.EncryptedPasswordMD5(req.Password),
 		})
+	}
+
+	if legacyRPCModeActive("login") {
+		loginResp, err = legacyLogin()
+	} else {
+		loginResp, err = l.svcCtx.AccountCenterClient.LoginV2(l.ctx, &accountcenterclient.LoginVerifyReq{
+			Email:    req.UserName,
+			Password: req.Password,
+		})
+		if status.Code(err) == codes.Unimplemented {
+			markLegacyRPCMode("login")
+			loginResp, err = legacyLogin()
+		}
 	}
 	if err != nil {
 		return nil, err
