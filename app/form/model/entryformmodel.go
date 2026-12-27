@@ -2,11 +2,14 @@ package model
 
 import (
 	"context"
+	"errors"
+	"time"
+
 	"github.com/zeromicro/go-zero/core/stores/mon"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
-	"time"
 )
 
 var _ EntryFormModel = (*customEntryFormModel)(nil)
@@ -16,15 +19,18 @@ type (
 	// and implement the added methods in customEntryFormModel.
 	EntryFormModel interface {
 		entryFormModel
+		UpdateAdmissionStatus(ctx context.Context, id primitive.ObjectID, expected, status string) (*mongo.UpdateResult, error)
 		// InsertReturnID 用调用方传入的 now 作为创建时间与届次来源，
 		// 保证与提交时的截止校验取同一时刻，避免跨越 7/1 分界时校验届次与落库届次不一致。
 		InsertReturnID(ctx context.Context, data *EntryForm, now time.Time) (interface{}, error)
+		UpdateSubmission(ctx context.Context, data *EntryForm) (*mongo.UpdateResult, error)
+		DeleteIfSubmitRev(ctx context.Context, id primitive.ObjectID, expectedRev int64) (int64, error)
 		// FindOneByUserId 返回该用户最新一届（createAt 最大）的报名表。
 		// 同一用户跨届可存在多份表，故必须排序后再取，否则可能取到往届。
 		FindOneByUserId(ctx context.Context, userId string) (*EntryForm, error)
 		// FindByUserIdAndCycle 返回指定用户在指定届次的报名表；无则 ErrNotFound。
 		FindByUserIdAndCycle(ctx context.Context, userId, cycle string) (*EntryForm, error)
-		FindByGroup(ctx context.Context, group string, school string, grade string, startDate time.Time, endDate time.Time) ([]*EntryForm, error)
+		FindByGroup(ctx context.Context, group, grade string, startDate time.Time, endDate time.Time) ([]*EntryForm, error)
 		// SetInterviewComment 以乐观锁方式只更新面评字段、最后修改人/时间与版本号，不触碰报名表其它字段；
 		// 空串可清空面评。仅当当前版本等于 expectedRev 时才写入。
 		// at 为本次写入时间（由调用方提供，保证与审计日志同一时刻）；
@@ -59,6 +65,25 @@ func (m *defaultEntryFormModel) InsertReturnID(ctx context.Context, data *EntryF
 		return nil, err
 	}
 	return id.InsertedID, nil
+}
+
+// 复用报名表与递增版本必须是一次写入。submit_rev 只由 $inc 修改，
+// 老表缺少该字段时 MongoDB 会自动从 0 开始递增。
+func (m *customEntryFormModel) UpdateSubmission(ctx context.Context, data *EntryForm) (*mongo.UpdateResult, error) {
+	filter := bson.M{"_id": data.ID, "user_id": data.UserId}
+	fields := *data
+	fields.ID, fields.UserId = primitive.NilObjectID, primitive.NilObjectID
+	fields.SubmitRev = 0
+	fields.AdmissionStatus = ""
+	fields.UpdateAt = time.Now()
+	return m.conn.UpdateOne(ctx, filter, bson.M{
+		"$set": fields,
+		"$inc": bson.M{"submit_rev": int64(1)},
+	})
+}
+
+func (m *customEntryFormModel) DeleteIfSubmitRev(ctx context.Context, id primitive.ObjectID, expectedRev int64) (int64, error) {
+	return m.conn.DeleteOne(ctx, bson.M{"_id": id, "submit_rev": expectedRev})
 }
 
 func (m *customEntryFormModel) FindOneByUserId(ctx context.Context, userId string) (*EntryForm, error) {
@@ -103,7 +128,7 @@ func (m *customEntryFormModel) FindByUserIdAndCycle(ctx context.Context, userId,
 }
 
 // FindByGroup 按时间窗口与可选条件查询报名表。
-func (m *customEntryFormModel) FindByGroup(ctx context.Context, group string, school string, grade string, startDate time.Time, endDate time.Time) ([]*EntryForm, error) {
+func (m *customEntryFormModel) FindByGroup(ctx context.Context, group, grade string, startDate time.Time, endDate time.Time) ([]*EntryForm, error) {
 	var entryForms []*EntryForm
 	filter := bson.D{}
 	//必选
@@ -112,9 +137,6 @@ func (m *customEntryFormModel) FindByGroup(ctx context.Context, group string, sc
 		"$lte": endDate,   // 小于等于结束时间
 	}})
 	//可选项
-	if school != "" {
-		filter = append(filter, bson.E{Key: "school", Value: school})
-	}
 	if grade != "" {
 		filter = append(filter, bson.E{Key: "grade", Value: grade})
 	}
@@ -170,4 +192,25 @@ func (m *customEntryFormModel) SetInterviewComment(ctx context.Context, formID s
 		return 0, false, nil
 	}
 	return expectedRev + 1, true, nil
+}
+
+// 只写录取状态，并用旧值保护并发审阅与失败补偿。老文档可能缺少该字段。
+func (m *customEntryFormModel) UpdateAdmissionStatus(ctx context.Context, id primitive.ObjectID, expected, status string) (*mongo.UpdateResult, error) {
+	filter := bson.M{"_id": id, "admission_status": expected}
+	if expected == "" {
+		filter["admission_status"] = bson.M{"$in": bson.A{"", nil}}
+	}
+	return m.conn.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"admission_status": status, "updateAt": time.Now()}})
+}
+
+// OptionalEntryForm 仅用于展示附加资料，缺表时保留成员，其他错误仍返回。
+func OptionalEntryForm(ctx context.Context, forms EntryFormModel, id primitive.ObjectID) (*EntryForm, error) {
+	if id.IsZero() {
+		return &EntryForm{}, nil
+	}
+	form, err := forms.FindOne(ctx, id.Hex())
+	if errors.Is(err, ErrNotFound) {
+		return &EntryForm{}, nil
+	}
+	return form, err
 }

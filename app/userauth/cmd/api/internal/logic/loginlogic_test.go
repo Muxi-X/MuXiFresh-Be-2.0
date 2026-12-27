@@ -106,3 +106,42 @@ func TestLoginDoesNotCacheLegacyFallbackAcrossRequests(t *testing.T) {
 		t.Fatalf("expected V2 retried without cache, v2=%d legacy=%d", client.loginV2Called, client.loginCalled)
 	}
 }
+
+func TestLoginDoesNotFallbackOnAmbiguousV2Error(t *testing.T) {
+	for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.DataLoss} {
+		t.Run(code.String(), func(t *testing.T) {
+			client := &fakeAccountCenter{loginV2Err: status.Error(code, "ambiguous failure")}
+			l := NewLoginLogic(context.Background(), newLoginTestService(client))
+			if _, err := l.Login(&types.LoginReq{UserName: "user@example.com", Password: "pw"}); err == nil {
+				t.Fatal("expected ambiguous V2 error to surface")
+			}
+			if client.loginCalled != 0 {
+				t.Fatalf("must not fallback on %s, legacy=%d", code, client.loginCalled)
+			}
+		})
+	}
+}
+
+func TestLoginPreservesOriginalErrorWhenLegacyFallbackFails(t *testing.T) {
+	original := status.Error(codes.Unimplemented, "unknown method")
+	client := &fakeAccountCenter{
+		loginV2Err: original,
+		loginErr:   status.Error(codes.Unavailable, "legacy unavailable"),
+	}
+	l := NewLoginLogic(context.Background(), newLoginTestService(client))
+	_, err := l.Login(&types.LoginReq{UserName: "user@example.com", Password: "pw"})
+	if status.Code(err) != codes.Unimplemented || status.Convert(err).Message() != "unknown method" {
+		t.Fatalf("fallback failure should preserve original V2 error, got %v", err)
+	}
+}
+
+func TestLoginReturnsLegacyCredentialErrorOnFallback(t *testing.T) {
+	client := &fakeAccountCenter{
+		loginV2Err: status.Error(codes.Unimplemented, "unknown method"),
+		loginErr:   status.Error(codes.Unknown, "email or password is wrong"),
+	}
+	l := NewLoginLogic(context.Background(), newLoginTestService(client))
+	if _, err := l.Login(&types.LoginReq{UserName: "user@example.com", Password: "bad"}); err == nil || status.Convert(err).Message() != "email or password is wrong" {
+		t.Fatalf("expected legacy credential error, got %v", err)
+	}
+}

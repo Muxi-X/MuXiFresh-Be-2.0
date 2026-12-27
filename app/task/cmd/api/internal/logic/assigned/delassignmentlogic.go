@@ -1,15 +1,15 @@
 package assigned
 
 import (
-	"MuXiFresh-Be-2.0/app/task/cmd/rpc/assignment/assignmentclient"
-	"MuXiFresh-Be-2.0/app/user/cmd/rpc/user/userclient"
-	"MuXiFresh-Be-2.0/common/ctxData"
-	"MuXiFresh-Be-2.0/common/globalKey"
 	"context"
 	"errors"
 
 	"MuXiFresh-Be-2.0/app/task/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/api/internal/types"
+	"MuXiFresh-Be-2.0/app/task/cmd/rpc/assignment/assignmentclient"
+	"MuXiFresh-Be-2.0/app/user/cmd/rpc/user/userclient"
+	"MuXiFresh-Be-2.0/common/ctxData"
+	"MuXiFresh-Be-2.0/common/globalKey"
 
 	"github.com/zeromicro/go-zero/core/logx"
 )
@@ -43,6 +43,9 @@ func (l *DelAssignmentLogic) DelAssignment(req *types.DelAssignmentReq) (resp *t
 	delAssignment, err := l.svcCtx.AssignmentClient.DelAssignment(l.ctx, &assignmentclient.DelAssignmentReq{
 		AssignmentID: req.AssignmentID,
 	})
+	if err != nil {
+		return nil, err
+	}
 	return &types.DelAssignmentResp{
 		Flag: delAssignment.Flag,
 	}, nil

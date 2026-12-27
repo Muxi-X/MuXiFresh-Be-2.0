@@ -56,11 +56,14 @@ type fakeEntryFormModel struct {
 	findByUserFn  func(ctx context.Context, userId string) (*formModel.EntryForm, error)
 }
 
-func (f *fakeEntryFormModel) Delete(ctx context.Context, id string) (int64, error) {
+func (f *fakeEntryFormModel) DeleteIfSubmitRev(ctx context.Context, id primitive.ObjectID, rev int64) (int64, error) {
+	if rev != 1 {
+		return 0, errors.New("unexpected submit revision")
+	}
 	if f.deleteFn == nil {
 		return 1, nil
 	}
-	return f.deleteFn(ctx, id)
+	return f.deleteFn(ctx, id.Hex())
 }
 
 func (f *fakeEntryFormModel) FindOne(ctx context.Context, id string) (*formModel.EntryForm, error) {
@@ -105,8 +108,8 @@ type fakeUserInfoUpdateModel struct {
 	findFn   func(ctx context.Context, id string) (*usermodel.UserInfo, error)
 }
 
-func (f *fakeUserInfoUpdateModel) Update(ctx context.Context, data *usermodel.UserInfo) (*mongo.UpdateResult, error) {
-	return f.updateFn(ctx, data)
+func (f *fakeUserInfoUpdateModel) UpdateFormAndScheduleByID(ctx context.Context, id, fid, sid primitive.ObjectID) (*mongo.UpdateResult, error) {
+	return f.updateFn(ctx, &usermodel.UserInfo{ID: id, EntryFormID: fid, ScheduleID: sid})
 }
 
 func (f *fakeUserInfoUpdateModel) FindOne(ctx context.Context, id string) (*usermodel.UserInfo, error) {
@@ -354,6 +357,7 @@ func TestCreateForm_DuplicateKeyFromConcurrencyAllowed(t *testing.T) {
 	formID := primitive.NewObjectID()
 	sid := primitive.NewObjectID()
 	dupErr := mongo.WriteException{WriteErrors: []mongo.WriteError{{Code: 11000}}}
+	attempts := 0
 	deleted := false
 	svcCtx := &svc.ServiceContext{
 		FormClient: &fakeCreateFormClient{formID: formID.Hex()},
@@ -368,7 +372,11 @@ func TestCreateForm_DuplicateKeyFromConcurrencyAllowed(t *testing.T) {
 		},
 		ScheduleModel: &fakeScheduleModel{
 			upsertFn: func(ctx context.Context, data *scheduleModel.Schedule) (*mongo.UpdateResult, error) {
-				return nil, dupErr
+				attempts++
+				if attempts == 1 {
+					return nil, dupErr
+				}
+				return &mongo.UpdateResult{MatchedCount: 1}, nil
 			},
 			// 读回是并发请求刚插入的"已报名"，不是录取态
 			findByUser: func(ctx context.Context, userId string) (*scheduleModel.Schedule, error) {
@@ -387,6 +395,9 @@ func TestCreateForm_DuplicateKeyFromConcurrencyAllowed(t *testing.T) {
 	l := NewCreateFormLogic(createCtx(userID.Hex()), svcCtx)
 	if _, err := l.CreateForm(newCreateReq()); err != nil {
 		t.Fatalf("duplicate key from concurrency should be allowed, got %v", err)
+	}
+	if attempts != 2 {
+		t.Fatal("concurrent insert should retry to claim the schedule")
 	}
 	if deleted {
 		t.Fatal("form should not be rolled back on concurrent-insert duplicate key")

@@ -49,8 +49,8 @@ func (f *fakeUserInfoModel) FindOne(ctx context.Context, id string) (*usermodel.
 	return f.findOneFn(ctx, id)
 }
 
-func (f *fakeUserInfoModel) Update(ctx context.Context, data *usermodel.UserInfo) (*mongo.UpdateResult, error) {
-	return f.updateFn(ctx, data)
+func (f *fakeUserInfoModel) UpdateScheduleByID(ctx context.Context, id, sid primitive.ObjectID) (*mongo.UpdateResult, error) {
+	return f.updateFn(ctx, &usermodel.UserInfo{ID: id, ScheduleID: sid})
 }
 
 func ctxWithCaller(uid string) context.Context {
@@ -219,5 +219,45 @@ func TestCreate_OwnerSuccess(t *testing.T) {
 	}
 	if !updated {
 		t.Fatal("userinfo should be updated with schedule id")
+	}
+}
+
+type retrySchedule struct {
+	*fakeScheduleModel
+	existing model.Schedule
+}
+
+func (m *retrySchedule) FindOneByUserId(_ context.Context, uid string) (*model.Schedule, error) {
+	if uid != m.existing.UserID.Hex() {
+		return nil, model.ErrNotFound
+	}
+	return &m.existing, nil
+}
+
+func TestCreateRepairsMissingAssociation(t *testing.T) {
+	uid, sid := primitive.NewObjectID(), primitive.NewObjectID()
+	m := &retrySchedule{fakeScheduleModel: &fakeScheduleModel{}}
+	m.insertFn = func(_ context.Context, s *model.Schedule) (string, error) {
+		if !m.existing.ID.IsZero() {
+			return "", mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000}}}
+		}
+		m.existing = model.Schedule{ID: sid, UserID: s.UserID, AdmissionStatus: "已转正"}
+		return sid.String(), nil
+	}
+	var calls int64
+	u := &fakeUserInfoModel{updateFn: func(_ context.Context, data *usermodel.UserInfo) (*mongo.UpdateResult, error) {
+		if data.ID != uid || data.ScheduleID != sid {
+			t.Fatal(data)
+		}
+		calls++
+		return &mongo.UpdateResult{MatchedCount: calls - 1}, nil
+	}}
+	l := NewCreateLogic(ctxWithCaller(uid.Hex()), &svc.ServiceContext{ScheduleClient: m, UserInfoClient: u})
+	req := &pb.CreateReq{UserId: uid.Hex()}
+	if _, err := l.Create(req); err != usermodel.ErrNotFound {
+		t.Fatal(err)
+	}
+	if r, err := l.Create(req); err != nil || !r.Flag || calls != 2 || m.existing.AdmissionStatus != "已转正" {
+		t.Fatalf("resp=%v err=%v", r, err)
 	}
 }

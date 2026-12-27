@@ -21,19 +21,8 @@ func shouldFallbackToLegacyWrite(err error) bool {
 	return status.Code(err) == codes.Unimplemented
 }
 
-// shouldFallbackToLegacyRead 用于只读 Login：除写操作可降级的信号外，Unavailable /
-// DeadlineExceeded / DataLoss 也可以尝试旧协议兜底，失败不会改变服务端状态。
+// shouldFallbackToLegacyRead 用于只读 Login：只对明确未执行到新方法（旧实例
+// Unimplemented）或本地 breaker 直接拒绝降级，避免瞬时 RPC 异常误报凭据错误。
 func shouldFallbackToLegacyRead(err error) bool {
-	if err == nil {
-		return false
-	}
-	if shouldFallbackToLegacyWrite(err) {
-		return true
-	}
-	switch status.Code(err) {
-	case codes.Unavailable, codes.DeadlineExceeded, codes.DataLoss:
-		return true
-	default:
-		return false
-	}
+	return shouldFallbackToLegacyWrite(err)
 }

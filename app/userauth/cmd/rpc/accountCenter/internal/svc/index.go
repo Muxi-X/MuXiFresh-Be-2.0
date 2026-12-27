@@ -87,12 +87,11 @@ func EnsureAccountIndexes(url, db string) error {
 	}
 
 	// 历史遗留的 `email_1`（非 sparse unique）会把多条"无邮箱"记录视为同一 null
-	// 而互相冲突。新索引建好后删除它，按名+键精确匹配，不误删其他索引。
-	for _, coll := range []string{"userinfo", "userauth"} {
-		if err := mongodb.DropIndexByKey(ctx, client, db, coll, "email_1",
-			bson.D{{Key: "email", Value: 1}}); err != nil {
+	// 而互相冲突。新索引建好后删除它，若旧名已满足唯一约束则保留。
+	for _, spec := range specs {
+		if err := mongodb.DropIndexIfNotMatching(ctx, client, db, "email_1", spec); err != nil {
 			return err
 		}
 	}
-	return nil
+	return mongodb.EnsureIndexes(ctx, client, db, specs...)
 }

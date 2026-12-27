@@ -1,20 +1,22 @@
 package logic
 
 import (
-	formmodel "MuXiFresh-Be-2.0/app/form/model"
-	"MuXiFresh-Be-2.0/app/task/model"
-	"MuXiFresh-Be-2.0/common/globalKey"
-	"MuXiFresh-Be-2.0/common/tool"
 	"context"
 	"errors"
-	"go.mongodb.org/mongo-driver/bson/primitive"
+	"fmt"
 	"strings"
 	"time"
 
+	formmodel "MuXiFresh-Be-2.0/app/form/model"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/submission/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/submission/pb"
+	"MuXiFresh-Be-2.0/app/task/model"
+	"MuXiFresh-Be-2.0/common/globalKey"
+	"MuXiFresh-Be-2.0/common/tool"
 
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 type SetSubmissionLogic struct {
@@ -72,7 +74,7 @@ func (l *SetSubmissionLogic) SetSubmission(in *pb.SetSubmissionReq) (*pb.SetSubm
 		return nil, errors.New("无权提交作业")
 	}
 
-	dl, err := time.ParseInLocation("2006-01-02 15:04:05", assignment.Deadline, time.Local)
+	dl, err := model.ParseDeadline(assignment.Deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -82,30 +84,35 @@ func (l *SetSubmissionLogic) SetSubmission(in *pb.SetSubmissionReq) (*pb.SetSubm
 		}, nil
 	}
 
-	count, err := l.svcCtx.SubmissionModel.CountByUserAndAssignment(l.ctx, in.UserId, in.AssignmentID)
-	if err != nil {
-		return nil, err
-	}
-
 	// 拒绝前端上传失败拼出的坏值（如 "undefined"），并清洗空项
 	urls, err := tool.ValidateResourceURLs(in.Urls)
 	if err != nil {
 		return nil, err
 	}
 
-	newSubmission := &model.Submission{
-		UserId:       userId,
-		AssignmentID: assignmentID,
-		Urls:         urls,
-		Status:       globalKey.WaitComment,
-		Version:      count + 1, // 新版本号 = 历史提交数量 + 1
-		CreateAt:     time.Now(),
-		UpdateAt:     time.Now(),
+	const maxAttempts = 5
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		latest, readErr := l.svcCtx.SubmissionModel.Latest(l.ctx, userId, assignmentID)
+		version := int64(1)
+		if readErr == nil {
+			version = latest.Version + 1
+		} else if !errors.Is(readErr, model.ErrNotFound) {
+			return nil, readErr
+		}
+		err = l.svcCtx.SubmissionModel.Insert(l.ctx, &model.Submission{
+			UserId:       userId,
+			AssignmentID: assignmentID,
+			Urls:         urls,
+			Status:       globalKey.WaitComment,
+			Version:      version,
+		})
+		if err == nil {
+			return &pb.SetSubmissionResp{Flag: true}, nil
+		}
+		if !mongo.IsDuplicateKeyError(err) {
+			return nil, err
+		}
+		// 并发提交抢占版本，重新读取最高版本再试。
 	}
-	if err := l.svcCtx.SubmissionModel.Insert(l.ctx, newSubmission); err != nil {
-		return nil, err
-	}
-	return &pb.SetSubmissionResp{
-		Flag: true,
-	}, nil
+	return nil, fmt.Errorf("提交冲突，请重试: %w", err)
 }

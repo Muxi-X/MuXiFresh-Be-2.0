@@ -1,14 +1,16 @@
 package logic
 
 import (
-	"MuXiFresh-Be-2.0/app/form/model"
-	"MuXiFresh-Be-2.0/app/form/rpc/internal/svc"
-	"MuXiFresh-Be-2.0/app/form/rpc/pb"
-	"MuXiFresh-Be-2.0/common/tool"
 	"context"
 	"errors"
 	"fmt"
 	"time"
+
+	"MuXiFresh-Be-2.0/app/form/model"
+	"MuXiFresh-Be-2.0/app/form/rpc/internal/svc"
+	"MuXiFresh-Be-2.0/app/form/rpc/pb"
+	"MuXiFresh-Be-2.0/common/globalKey"
+	"MuXiFresh-Be-2.0/common/tool"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -50,17 +52,19 @@ func (l *CreateFormLogic) CreateForm(in *pb.CreateReq) (*pb.CreateResp, error) {
 		return nil, err
 	}
 	formID, err := l.svcCtx.FormClient.InsertReturnID(l.ctx, &model.EntryForm{
-		UserId:        userId,
-		Avatar:        avatar,
-		Major:         in.Major,
-		Grade:         in.Grade,
-		Gender:        in.Gender,
-		Phone:         in.Phone,
-		Group:         in.Group,
-		Reason:        in.Reason,
-		Knowledge:     in.Knowledge,
-		SelfIntro:     in.SelfIntro,
-		ExtraQuestion: in.ExtraQuestion,
+		UserId:          userId,
+		SubmitRev:       1,
+		AdmissionStatus: globalKey.Registered,
+		Avatar:          avatar,
+		Major:           in.Major,
+		Grade:           in.Grade,
+		Gender:          in.Gender,
+		Phone:           in.Phone,
+		Group:           in.Group,
+		Reason:          in.Reason,
+		Knowledge:       in.Knowledge,
+		SelfIntro:       in.SelfIntro,
+		ExtraQuestion:   in.ExtraQuestion,
 	}, now)
 
 	if err != nil {

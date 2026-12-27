@@ -129,7 +129,7 @@ func TestSetSubmissionComment_AdminFlipsStatus(t *testing.T) {
 			findOneFn: func(ctx context.Context, id string) (*taskmodel.Submission, error) { return sub, nil },
 			updateFn: func(ctx context.Context, data *taskmodel.Submission) (*mongo.UpdateResult, error) {
 				flippedStatus = data.Status
-				return &mongo.UpdateResult{}, nil
+				return &mongo.UpdateResult{MatchedCount: 1}, nil
 			},
 		},
 		UserInfoModel: &fakeUserInfoModel{

@@ -2,12 +2,17 @@ package logic
 
 import (
 	"context"
+	"errors"
 
+	formmodel "MuXiFresh-Be-2.0/app/form/model"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/rpc/comment/pb"
+	"MuXiFresh-Be-2.0/app/task/model"
 	"MuXiFresh-Be-2.0/common/convert"
+	"MuXiFresh-Be-2.0/common/globalKey"
+
 	"github.com/zeromicro/go-zero/core/logx"
-	"time"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 type GetSubmissionCommentLogic struct {
@@ -39,35 +44,48 @@ func (l *GetSubmissionCommentLogic) GetSubmissionComment(in *pb.GetSubmissionCom
 		return nil, err
 	}
 	var cmtsWithUserInfo []*pb.Comment
-	loc, _ := time.LoadLocation("Asia/Shanghai")
+
 	for _, comment := range comments {
-		userInfo, err := l.svcCtx.UserInfoModel.FindOne(l.ctx, comment.UserId.String()[10:34])
+		userInfo, err := l.svcCtx.UserInfoModel.FindOne(l.ctx, comment.UserId.Hex())
 		if err != nil {
 			return nil, err
 		}
-		entryForm, err := l.svcCtx.EntryFormModel.FindOne(l.ctx, userInfo.EntryFormID.String()[10:34])
+		entryForm, err := optionalEntryForm(l.ctx, l.svcCtx.EntryFormModel, userInfo.EntryFormID)
 		if err != nil {
 			return nil, err
 		}
 		var group string
-		if userInfo.UserType == "freshman" {
-			group = entryForm.Grade + "级" + convert.GroupCvtChinese(entryForm.Group) + "新生"
-		} else {
-			group = entryForm.Grade + "级" + convert.GroupCvtChinese(entryForm.Group) + "成员"
+		if entryForm.Grade != "" || entryForm.Group != "" {
+			role := "成员"
+			if userInfo.UserType == globalKey.Freshman {
+				role = "新生"
+			}
+			group = entryForm.Grade + "级" + convert.GroupCvtChinese(entryForm.Group) + role
 		}
-
 		cmtsWithUserInfo = append(cmtsWithUserInfo, &pb.Comment{
-			CommentID:  comment.ID.String()[10:34],
+			CommentID:  comment.ID.Hex(),
 			Avatar:     userInfo.Avatar,
 			NickName:   userInfo.NickName,
 			Name:       userInfo.Name,
-			FatherID:   comment.FatherId.String()[10:34],
+			FatherID:   comment.FatherId.Hex(),
 			Group:      group,
 			Content:    comment.Content,
-			CreateTime: comment.CreateAt.In(loc).Format("2006-01-02 15:04:05"),
+			CreateTime: comment.CreateAt.In(model.CST).Format(model.DeadlineLayout),
 		})
 	}
 	return &pb.GetSubmissionCommentResp{
 		Comments: cmtsWithUserInfo,
 	}, nil
+}
+
+// optionalEntryForm 仅用于展示附加资料，缺表时保留成员，其他错误仍返回。
+func optionalEntryForm(ctx context.Context, forms formmodel.EntryFormModel, id primitive.ObjectID) (*formmodel.EntryForm, error) {
+	if id.IsZero() {
+		return &formmodel.EntryForm{}, nil
+	}
+	form, err := forms.FindOne(ctx, id.Hex())
+	if errors.Is(err, formmodel.ErrNotFound) {
+		return &formmodel.EntryForm{}, nil
+	}
+	return form, err
 }

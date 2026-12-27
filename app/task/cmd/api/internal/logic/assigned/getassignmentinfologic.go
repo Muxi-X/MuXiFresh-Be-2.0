@@ -1,11 +1,12 @@
 package assigned
 
 import (
-	"MuXiFresh-Be-2.0/app/task/cmd/rpc/assignment/assignmentclient"
 	"context"
+	"strconv"
 
 	"MuXiFresh-Be-2.0/app/task/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/task/cmd/api/internal/types"
+	"MuXiFresh-Be-2.0/app/task/cmd/rpc/assignment/assignmentclient"
 
 	"github.com/zeromicro/go-zero/core/logx"
 )
@@ -34,6 +35,7 @@ func (l *GetAssignmentInfoLogic) GetAssignmentInfo(req *types.GetAssignmentInfoR
 		Content:   getInfoResp.Content,
 		Urls:      getInfoResp.Urls,
 		Deadline:  getInfoResp.Deadline,
+		Year:      strconv.FormatInt(getInfoResp.Year, 10),
 		Semester:  getInfoResp.Semester,
 	}, nil
 }

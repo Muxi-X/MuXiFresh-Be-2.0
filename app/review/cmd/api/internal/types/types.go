@@ -57,6 +57,7 @@ type Row struct {
 type SetAdmissionStatusReq struct {
 	Authorization string `header:"Authorization"`
 	ScheduleID    string `json:"schedule_id"`
+	FormID        string `json:"form_id,optional"`
 	NewStatus     string `json:"new_status,options=[已报名,实习期,已转正]"`
 }
 

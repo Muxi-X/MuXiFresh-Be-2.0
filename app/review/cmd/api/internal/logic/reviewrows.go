@@ -67,7 +67,7 @@ func containsFold(name, keyword string) bool {
 // buildReviewRows 查询报名表，并批量补充进度(schedule)与个人信息(userinfo)，
 // 避免逐条查询导致的 N+1 问题。缺少 schedule/userinfo 的记录会被跳过并记录日志。
 func buildReviewRows(ctx context.Context, svcCtx *svc.ServiceContext, group, school, grade, status string, startTime, endTime time.Time) ([]types.Row, error) {
-	entryForms, err := svcCtx.EntryFormModel.FindByGroup(ctx, group, school, grade, startTime, endTime)
+	entryForms, err := svcCtx.EntryFormModel.FindByGroup(ctx, group, grade, startTime, endTime)
 	if err != nil {
 		return nil, err
 	}
@@ -114,13 +114,23 @@ func buildReviewRows(ctx context.Context, svcCtx *svc.ServiceContext, group, sch
 			logx.WithContext(ctx).Errorf("buildReviewRows: missing schedule for user %s, skip", userId)
 			continue
 		}
-		if status != "" && schedule.AdmissionStatus != status {
-			continue
-		}
-
 		userInfo := userInfoMap[userId]
 		if userInfo == nil {
 			logx.WithContext(ctx).Errorf("buildReviewRows: missing userinfo for user %s, skip", userId)
+			continue
+		}
+		// 只有当届表可以回退到当前 schedule 状态；历届旧表缺少字段时保持空值，
+		// 避免把当前届录取状态展示到历史行。
+		admissionStatus := entryForm.AdmissionStatus
+		if admissionStatus == "" && entryForm.ID == userInfo.EntryFormID {
+			admissionStatus = schedule.AdmissionStatus
+		}
+		if status != "" && admissionStatus != status {
+			continue
+		}
+
+		// 学校只存于 userinfo，列表分页和导出共用这里的筛选结果。
+		if school != "" && userInfo.School != school {
 			continue
 		}
 
@@ -142,7 +152,7 @@ func buildReviewRows(ctx context.Context, svcCtx *svc.ServiceContext, group, sch
 			QQ:                  userInfo.QQ,
 			FormID:              entryForm.ID.Hex(),
 			UserId:              userId,
-			AdmissionStatus:     schedule.AdmissionStatus,
+			AdmissionStatus:     admissionStatus,
 			ScheduleID:          schedule.ID.Hex(),
 			Understanding:       entryForm.Knowledge,
 			Reason:              entryForm.Reason,
