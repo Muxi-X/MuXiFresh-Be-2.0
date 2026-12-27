@@ -287,6 +287,7 @@ jobs:
       - changes
       - build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -295,123 +296,33 @@ jobs:
     steps:
       - name: Set up SSH key
         env:
-          PROD_SERVER: ${{ secrets.PROD_SERVER }}
           PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
           SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if [[ -z "$PROD_SSH_KNOWN_HOSTS" ]]; then
-            echo "PROD_SSH_KNOWN_HOSTS secret is required (pinned host key, no ssh-keyscan TOFU)" >&2
+          if [[ -z "$PROD_SSH_KNOWN_HOSTS" || -z "$SSH_PRIVATE_KEY" ]]; then
+            echo "PROD_SSH_KNOWN_HOSTS and PROD_SSH_PRIVATE_KEY secrets are required (pinned host key, no ssh-keyscan TOFU)" >&2
             exit 1
           fi
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
       - name: Deploy ${{ matrix.service }}
         env:
-          PROD_DEPLOY_DIR: ${{ secrets.PROD_DEPLOY_DIR }}
           PROD_SERVER: ${{ secrets.PROD_SERVER }}
           PROD_SERVER_USER: ${{ secrets.PROD_SERVER_USER }}
-          REGISTRY: ${{ secrets.ALIYUN_REGISTRY }}
-          REGISTRY_PASSWORD: ${{ secrets.ALIYUN_PASSWORD }}
-          REGISTRY_USER: ${{ secrets.ALIYUN_USERNAME }}
-          NACOS_ADDR: ${{ secrets.NACOS_ADDR }}
-          NACOS_NAMESPACE: ${{ secrets.NACOS_NAMESPACE }}
-          NACOS_PASSWORD: ${{ secrets.NACOS_PASSWORD }}
-          NACOS_USERNAME: ${{ secrets.NACOS_USERNAME }}
           SERVICE: ${{ matrix.service }}
           VERSION: ${{ needs.changes.outputs.version }}
         run: |
           set -euo pipefail
-
-          deploy_dir_b64="$(printf '%s' "$PROD_DEPLOY_DIR" | base64 -w 0)"
-          nacos_addr_b64="$(printf '%s' "$NACOS_ADDR" | base64 -w 0)"
-          nacos_namespace_b64="$(printf '%s' "$NACOS_NAMESPACE" | base64 -w 0)"
-          nacos_password_b64="$(printf '%s' "$NACOS_PASSWORD" | base64 -w 0)"
-          nacos_username_b64="$(printf '%s' "$NACOS_USERNAME" | base64 -w 0)"
-          registry_b64="$(printf '%s' "$REGISTRY" | base64 -w 0)"
-          registry_user_b64="$(printf '%s' "$REGISTRY_USER" | base64 -w 0)"
-          registry_password_b64="$(printf '%s' "$REGISTRY_PASSWORD" | base64 -w 0)"
-
-          {
-            printf "SERVICE='%s'\n" "$SERVICE"
-            printf "VERSION='%s'\n" "$VERSION"
-            printf "DEPLOY_DIR_B64='%s'\n" "$deploy_dir_b64"
-            printf "NACOS_ADDR_B64='%s'\n" "$nacos_addr_b64"
-            printf "NACOS_NAMESPACE_B64='%s'\n" "$nacos_namespace_b64"
-            printf "NACOS_PASSWORD_B64='%s'\n" "$nacos_password_b64"
-            printf "NACOS_USERNAME_B64='%s'\n" "$nacos_username_b64"
-            printf "REGISTRY_B64='%s'\n" "$registry_b64"
-            printf "REGISTRY_USER_B64='%s'\n" "$registry_user_b64"
-            printf "REGISTRY_PASSWORD_B64='%s'\n" "$registry_password_b64"
-            cat << 'REMOTE_SCRIPT'
-          set -euo pipefail
-
-          DEPLOY_DIR="$(printf '%s' "$DEPLOY_DIR_B64" | base64 -d)"
-          NACOS_ADDR="$(printf '%s' "$NACOS_ADDR_B64" | base64 -d)"
-          NACOS_NAMESPACE="$(printf '%s' "$NACOS_NAMESPACE_B64" | base64 -d)"
-          NACOS_PASSWORD="$(printf '%s' "$NACOS_PASSWORD_B64" | base64 -d)"
-          NACOS_USERNAME="$(printf '%s' "$NACOS_USERNAME_B64" | base64 -d)"
-          REGISTRY="$(printf '%s' "$REGISTRY_B64" | base64 -d)"
-          REGISTRY_USER="$(printf '%s' "$REGISTRY_USER_B64" | base64 -d)"
-          REGISTRY_PASSWORD="$(printf '%s' "$REGISTRY_PASSWORD_B64" | base64 -d)"
-
-          cd -- "$DEPLOY_DIR"
-
-          COMPOSE_SERVICE="$SERVICE"
-          case "$SERVICE" in
-            userauth)
-              COMPOSE_SERVICE=auth
-              ;;
-          esac
-
-          (
-            flock -x 200
-            touch .env
-
-            set_env() {
-              local key="$1"
-              local value="$2"
-              sed -i "/^${key}=/d" .env
-              printf '%s=%s\n' "$key" "$value" >> .env
-            }
-
-            for version_key in FORM GATEWAY INTRO REVIEW SCHEDULE TASK USER_VERSION USERAUTH; do
-              if ! grep -q "^${version_key}=" .env; then
-                printf '%s=bootstrap\n' "$version_key" >> .env
-              fi
-            done
-
-            set_env NACOS_ADDR "$NACOS_ADDR"
-            set_env NACOS_NAMESPACE "$NACOS_NAMESPACE"
-            set_env NACOS_USERNAME "$NACOS_USERNAME"
-            set_env NACOS_PASSWORD "$NACOS_PASSWORD"
-            set_env NACOS_GROUP PROD
-            set_env NACOS_INFRA_GROUP PROD
-            set_env NACOS_INFRA_DATA_ID infra
-
-            echo "$REGISTRY_PASSWORD" | docker login \
-              --username="$REGISTRY_USER" \
-              --password-stdin \
-              "$REGISTRY"
-
-            if [[ "$SERVICE" == "user" ]]; then
-              KEY="USER_VERSION"
-            else
-              KEY="$(printf '%s' "$SERVICE" | tr '[:lower:]-' '[:upper:]_')"
-            fi
-            if grep -q "^${KEY}=" .env; then
-              sed -i "s/^${KEY}=.*/${KEY}=${VERSION}/" .env
-            else
-              echo "${KEY}=${VERSION}" >> .env
-            fi
-
-            docker compose pull "$COMPOSE_SERVICE"
-            docker compose up -d "$COMPOSE_SERVICE"
-            docker image prune -a -f --filter "until=24h"
-          ) 200>/tmp/muxifresh_deploy.lock
-          REMOTE_SCRIPT
-          } | ssh -o StrictHostKeyChecking=yes "$PROD_SERVER_USER@$PROD_SERVER" bash -s
+          ssh -F /dev/null -i ~/.ssh/deploy_key \
+            -o BatchMode=yes \
+            -o ConnectTimeout=15 \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "$PROD_SERVER_USER@$PROD_SERVER" \
+            "sudo -n /usr/local/sbin/fresh-deploy-backend $SERVICE $VERSION"
