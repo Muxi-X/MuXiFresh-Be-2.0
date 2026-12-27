@@ -2,6 +2,7 @@ package logic
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
@@ -20,6 +21,12 @@ type SendVerificationCodeLogic struct {
 	svcCtx *svc.ServiceContext
 }
 
+// verifyCaptcha 可在测试中替换，避免依赖真实 Redis 与图片生成。
+// 返回错误时用于区分验证码不匹配与 Redis 等存储异常。
+var verifyCaptcha = func(id, answer string) (bool, error) {
+	return code.NewCaptcha().VerifyCaptchaWithError(id, answer)
+}
+
 func NewSendVerificationCodeLogic(ctx context.Context, svcCtx *svc.ServiceContext) *SendVerificationCodeLogic {
 	return &SendVerificationCodeLogic{
 		Logger: logx.WithContext(ctx),
@@ -34,6 +41,19 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	email, err := tool.ValidateEmail(req.Email)
 	if err != nil {
 		return nil, err
+	}
+	// 发码前强制校验图形验证码，防止脚本绕过前端直接刷接口。
+	// 空 id/空答案必须直接拒绝，不能依赖验证码库对空 key 的比较结果。
+	if strings.TrimSpace(req.ImageID) == "" || strings.TrimSpace(req.VerifyCode) == "" {
+		return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
+	}
+	captchaOK, err := verifyCaptcha(req.ImageID, req.VerifyCode)
+	if err != nil {
+		l.Errorf("verify captcha for %s failed: %v", email, err)
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
+	}
+	if !captchaOK {
+		return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
 	}
 	// 实际发码配额按邮箱统计，放在参数/图形验证码校验之后，避免失败尝试消耗正常额度。
 	allowed, err := code.TakeSendCodeQuota(l.ctx, email)

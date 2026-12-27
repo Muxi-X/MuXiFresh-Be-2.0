@@ -48,5 +48,17 @@ func (c *Captcha) GenerateCaptcha() (id string, b64s string, err error) {
 
 // VerifyCaptcha 验证验证码是否正确，验证通过即消费（一次性）。
 func (c *Captcha) VerifyCaptcha(id string, answer string) (match bool) {
-	return c.Base64Captcha.Store.Verify(id, answer, true)
+	matched, _ := c.VerifyCaptchaWithError(id, answer)
+	return matched
+}
+
+// VerifyCaptchaWithError 验证验证码并消费，同时把存储访问错误向上返回，
+// 避免 Redis 故障被误判成用户输入错误。
+func (c *Captcha) VerifyCaptchaWithError(id string, answer string) (bool, error) {
+	switch store := c.Base64Captcha.Store.(type) {
+	case *RedisStore:
+		return store.verifyWithError(id, answer, true)
+	default:
+		return c.Base64Captcha.Store.Verify(id, answer, true), nil
+	}
 }

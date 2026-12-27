@@ -456,12 +456,20 @@
         },
         "type": {
           "type": "string"
+        },
+        "image_id": {
+          "type": "string"
+        },
+        "verify_code": {
+          "type": "string"
         }
       },
       "title": "SendEmailCodeReq",
       "required": [
         "email",
-        "type"
+        "type",
+        "image_id",
+        "verify_code"
       ]
     },
     "SendEmailCodeResp": {
