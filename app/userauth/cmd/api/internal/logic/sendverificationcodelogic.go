@@ -52,7 +52,7 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 		captchaOK, err := verifyCaptcha(req.ImageID, req.VerifyCode)
 		if err != nil {
 			l.Errorf("verify captcha for %s failed: %v", email, err)
-			return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
+			return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "验证服务繁忙，请稍后重试")
 		}
 		if !captchaOK {
 			return nil, xerr.NewErrCodeMsg(xerr.VERIFY_CODE_ERROR, "图形验证码错误或已失效")
@@ -62,7 +62,7 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	allowed, quotaToken, err := code.TakeSendCodeQuota(l.ctx, email)
 	if err != nil {
 		l.Errorf("check send code quota for %s failed: %v", email, err)
-		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "服务繁忙，请稍后重试")
 	}
 	if !allowed {
 		return nil, xerr.NewErrCodeMsg(xerr.TOO_MANY_REQUESTS_ERROR, "验证码发送过于频繁，请稍后重试")

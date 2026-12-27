@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -25,15 +24,9 @@ func SendVerificationCodeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, err := l.SendVerificationCode(&req)
 		var codeErr *xerr.CodeError
 		if errors.As(err, &codeErr) && codeErr.GetErrCode() == xerr.TOO_MANY_REQUESTS_ERROR {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"code": -1,
-				"msg":  codeErr.GetErrMsg(),
-			})
+			response.WriteError(w, err, http.StatusTooManyRequests)
 			return
 		}
 		response.Response(w, resp, err)
-
 	}
 }

@@ -277,7 +277,7 @@ func TestSendVerificationCodeCaptchaSingleFieldAndStoreError(t *testing.T) {
 		Email: "user@example.com", Type: globalKey.Register, ImageID: "img1", VerifyCode: "1234",
 	})
 	var codeErr *xerr.CodeError
-	if !errors.As(err, &codeErr) || codeErr.GetErrCode() != xerr.SERVER_COMMON_ERROR {
+	if !errors.As(err, &codeErr) || codeErr.GetErrCode() != xerr.SERVER_COMMON_ERROR || codeErr.GetErrMsg() != "验证服务繁忙，请稍后重试" {
 		t.Fatalf("captcha store error must map to server busy, got %v", err)
 	}
 	if server.Exists(globalKey.Register + "user@example.com") {
