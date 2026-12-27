@@ -11,14 +11,26 @@ import (
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
+var testTrustedProxyCIDRs = []string{"10.0.0.0/8", "172.16.0.0/12"}
+
 func newTestLimiter(t *testing.T) *RateLimiter {
 	t.Helper()
 	server := miniredis.RunT(t)
-	rl, err := NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	rl, err := NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}), testTrustedProxyCIDRs...)
 	if err != nil {
 		t.Fatalf("create rate limiter: %v", err)
 	}
 	return rl
+}
+
+func TestNewRateLimiterRequiresTrustedProxyCIDRs(t *testing.T) {
+	if _, err := NewRateLimiter(nil); err == nil {
+		t.Fatal("empty trusted proxy CIDR list must fail fast")
+	}
+	// 伪造默认内网 trusted 配置也不应被接受为显式配置以外的兜底。
+	if _, err := NewRateLimiter(nil, "not-a-cidr"); err == nil {
+		t.Fatal("invalid trusted proxy CIDR must fail fast")
+	}
 }
 
 func TestRateLimiterBlocksOverQuotaPerIP(t *testing.T) {
@@ -132,26 +144,34 @@ func TestRateLimiterSendCodeUsesSeparateMessage(t *testing.T) {
 
 func TestClientIPSkipsPrivateProxyHops(t *testing.T) {
 	// Caddy 写入真实客户端 IP 后，gateway 追加 Caddy 容器内网地址。
+	trusted, err := parseTrustedProxyCIDRs(testTrustedProxyCIDRs)
+	if err != nil {
+		t.Fatalf("parse cidrs: %v", err)
+	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
 	req.RemoteAddr = "172.18.0.3:4567"
 	req.Header.Set("X-Forwarded-For", "203.0.113.7, 172.18.0.2")
-	if got := ClientIP(req); got != "203.0.113.7" {
+	if got := clientIP(req, trusted); got != "203.0.113.7" {
 		t.Fatalf("expected client IP from Caddy chain, got %q", got)
 	}
 }
 
 func TestClientIPHandlesAllInternalAndInvalidXFF(t *testing.T) {
-	// 真实客户端为内网地址时，只剥离末尾代理跳，取右侧客户端而不是最左侧伪造值。
+	// 显式可信代理只含 Docker 网段时，内网客户端地址本身仍是客户端。
+	trusted, err := parseTrustedProxyCIDRs([]string{"172.16.0.0/12"})
+	if err != nil {
+		t.Fatalf("parse cidrs: %v", err)
+	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
 	req.RemoteAddr = "172.18.0.3:4567"
 	req.Header.Set("X-Forwarded-For", "198.51.100.99, 10.0.0.5, 172.18.0.2")
-	if got := ClientIP(req); got != "10.0.0.5" {
-		t.Fatalf("expected rightmost client before proxy hop, got %q", got)
+	if got := clientIP(req, trusted); got != "10.0.0.5" {
+		t.Fatalf("expected rightmost non-proxy client IP, got %q", got)
 	}
 
 	// 非法 XFF 片段不能被当作限流 key。
 	req.Header.Set("X-Forwarded-For", "not-an-ip, 172.18.0.2")
-	if got := ClientIP(req); got != "172.18.0.3" {
+	if got := clientIP(req, trusted); got != "172.18.0.3" {
 		t.Fatalf("invalid XFF should fall back to RemoteAddr, got %q", got)
 	}
 }
@@ -190,7 +210,7 @@ func TestRateLimiterNormalizesRequestPath(t *testing.T) {
 
 func TestRateLimiterRedisFailureReturns503(t *testing.T) {
 	server := miniredis.RunT(t)
-	rl, err := NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	rl, err := NewRateLimiter(redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}), testTrustedProxyCIDRs...)
 	if err != nil {
 		t.Fatalf("create rate limiter: %v", err)
 	}
@@ -227,7 +247,7 @@ func TestExplicitTrustedProxyCIDRControlsXFF(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
 	req.RemoteAddr = "10.0.0.5:1234"
 	req.Header.Set("X-Forwarded-For", "198.51.100.7, 172.18.0.2")
-	if got := clientIP(req, rl.trustedProxies, rl.strictTrusted); got != "10.0.0.5" {
+	if got := clientIP(req, rl.trustedProxies); got != "10.0.0.5" {
 		t.Fatalf("expected untrusted peer to ignore XFF, got %q", got)
 	}
 
@@ -235,7 +255,7 @@ func TestExplicitTrustedProxyCIDRControlsXFF(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
 	req.RemoteAddr = "172.18.0.3:1234"
 	req.Header.Set("X-Forwarded-For", "203.0.113.7, 172.18.0.2, 172.18.0.9")
-	if got := clientIP(req, rl.trustedProxies, rl.strictTrusted); got != "203.0.113.7" {
+	if got := clientIP(req, rl.trustedProxies); got != "203.0.113.7" {
 		t.Fatalf("expected strict trusted chain to skip proxies, got %q", got)
 	}
 }

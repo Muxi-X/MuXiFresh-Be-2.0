@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,23 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 type fakeSensitiveServer struct {
 	pb.UnimplementedAccountCenterClientServer
@@ -83,9 +101,10 @@ func TestServerStatLogOmitsSensitiveContent(t *testing.T) {
 	}
 	defer conn.Close()
 
-	var buf bytes.Buffer
+	var buf lockedBuffer
+	previousWriter := logx.Reset()
 	logx.SetWriter(logx.NewWriter(&buf))
-	t.Cleanup(func() { logx.SetWriter(logx.NewWriter(&bytes.Buffer{})) })
+	t.Cleanup(func() { logx.SetWriter(previousWriter) })
 
 	const marker = "super-secret-server-marker"
 	client := pb.NewAccountCenterClientClient(conn)

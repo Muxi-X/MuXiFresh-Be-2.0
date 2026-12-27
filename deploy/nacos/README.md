@@ -48,6 +48,7 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 - 对象存储 AccessKey、SecretKey、Bucket、Domain
 - 中间件开关（`Middlewares`，如 `Recover`）
 - RPC 鉴权共享密钥（`RpcAuth.Token`）：服务间 RPC 调用鉴权，所有 RPC server/API client 共享；**缺失时全部服务启动失败（fail closed）**，上线前必须先配好
+- `user-auth` 的 `TrustedProxyCIDRs`：限速中间件解析 `X-Forwarded-For` 时信任的代理 CIDR 列表（YAML 数组，按实际 Caddy/gateway 网段填写）；**缺失或为空时 `user-auth` 启动失败（fail closed）**，避免信任宽泛内网来源被伪造 XFF 绕过限流
 
 ## 环境变量
 

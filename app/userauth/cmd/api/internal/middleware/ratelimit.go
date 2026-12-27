@@ -36,30 +36,16 @@ var defaultRules = map[string]rule{
 	"/api/v2/auth/get-captcha":            {period: 60, quota: 20},
 }
 
-// defaultTrustedProxyCIDRs 仅在未显式配置可信代理时使用，保持既有 Caddy -> gateway
-// -> userauth 内网链路兼容；生产应通过 TrustedProxyCIDRs 收窄到实际代理网段。
-var defaultTrustedProxyCIDRs = []string{
-	"127.0.0.0/8", "::1/128",
-	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-	"100.64.0.0/10", "169.254.0.0/16", "fe80::/10", "fc00::/7",
-}
-
 // RateLimiter 基于 Redis 固定窗口计数做分布式限速。
 type RateLimiter struct {
 	limiters map[string]*limit.PeriodLimit
-	// trustedProxies 是显式配置的可信代理网段；strictTrusted 表示配置过显式网段，
-	// 此时从右向左跳过所有可信代理跳，首个非可信地址才是客户端 IP。
+	// trustedProxies 是显式配置的可信代理网段：从右向左跳过所有可信代理跳，
+	// 首个非可信地址才是客户端 IP。配置为空时启动失败，避免宽泛信任内网来源。
 	trustedProxies []*net.IPNet
-	strictTrusted  bool
 }
 
 func NewRateLimiter(redisClient *redis.Redis, trustedProxyCIDRs ...string) (*RateLimiter, error) {
-	strict := len(trustedProxyCIDRs) > 0
-	cidrs := defaultTrustedProxyCIDRs
-	if strict {
-		cidrs = trustedProxyCIDRs
-	}
-	trusted, err := parseTrustedProxyCIDRs(cidrs)
+	trusted, err := parseTrustedProxyCIDRs(trustedProxyCIDRs)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +57,6 @@ func NewRateLimiter(redisClient *redis.Redis, trustedProxyCIDRs ...string) (*Rat
 	return &RateLimiter{
 		limiters:       limiters,
 		trustedProxies: trusted,
-		strictTrusted:  strict,
 	}, nil
 }
 
@@ -84,7 +69,7 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		state, err := limiter.TakeCtx(r.Context(), clientIP(r, rl.trustedProxies, rl.strictTrusted))
+		state, err := limiter.TakeCtx(r.Context(), clientIP(r, rl.trustedProxies))
 		if err != nil {
 			// Redis 不可用时 fail closed，返回 503 便于监控区分基础设施故障与真实超限。
 			logx.WithContext(r.Context()).Errorf("rate limit check failed for %s: %v", cleanPath, err)
@@ -104,15 +89,10 @@ func (rl *RateLimiter) Handle(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// ClientIP 解析真实客户端 IP。生产链路为 Caddy -> gateway -> userauth：
-// Caddy 写入客户端 IP，gateway 的 ReverseProxy 又会追加一跳代理地址。
-// 仅在直连对端属于可信代理时采信 XFF；显式配置可信代理网段时跳过所有可信跳，
-// 未配置时保留原先"只剥离末尾一跳"的兼容行为；非法片段跳过，无可用地址时回落 RemoteAddr。
-func ClientIP(r *http.Request) string {
-	return clientIP(r, mustParseTrustedProxyCIDRs(defaultTrustedProxyCIDRs), false)
-}
-
-func clientIP(r *http.Request, trusted []*net.IPNet, strict bool) string {
+// clientIP 解析真实客户端 IP。生产链路为 Caddy -> gateway -> userauth：
+// 仅当直连对端属于显式配置的可信代理网段时采信 XFF，从右向左跳过所有可信代理跳，
+// 取首个非可信地址作为客户端 IP；非法片段跳过，无可用地址时回落 RemoteAddr。
+func clientIP(r *http.Request, trusted []*net.IPNet) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || host == "" {
 		host = r.RemoteAddr
@@ -126,26 +106,9 @@ func clientIP(r *http.Request, trusted []*net.IPNet, strict bool) string {
 		return host
 	}
 	parts := strings.Split(xff, ",")
-	if strict {
-		for i := len(parts) - 1; i >= 0; i-- {
-			parsed := net.ParseIP(strings.TrimSpace(parts[i]))
-			if parsed == nil || containsIP(trusted, parsed) {
-				continue
-			}
-			return parsed.String()
-		}
-		return host
-	}
-
-	// 兼容默认路径：末尾一跳应为可信代理，跳过它后取右侧第一个合法地址；
-	// 非法片段不参与计算，避免回退到最左侧可伪造值。
-	last := net.ParseIP(strings.TrimSpace(parts[len(parts)-1]))
-	if last == nil || !containsIP(trusted, last) {
-		return host
-	}
-	for i := len(parts) - 2; i >= 0; i-- {
+	for i := len(parts) - 1; i >= 0; i-- {
 		parsed := net.ParseIP(strings.TrimSpace(parts[i]))
-		if parsed == nil {
+		if parsed == nil || containsIP(trusted, parsed) {
 			continue
 		}
 		return parsed.String()
@@ -181,14 +144,6 @@ func parseTrustedProxyCIDRs(entries []string) ([]*net.IPNet, error) {
 		return nil, errors.New("trusted proxy CIDR list is empty")
 	}
 	return nets, nil
-}
-
-func mustParseTrustedProxyCIDRs(entries []string) []*net.IPNet {
-	nets, err := parseTrustedProxyCIDRs(entries)
-	if err != nil {
-		panic(err)
-	}
-	return nets
 }
 
 func containsIP(nets []*net.IPNet, ip net.IP) bool {
