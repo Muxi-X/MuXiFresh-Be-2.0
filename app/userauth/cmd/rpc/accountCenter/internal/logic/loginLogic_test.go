@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
-	"errors"
 	"testing"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/internal/svc"
@@ -70,8 +69,8 @@ func TestLoginRejectsWrongPasswordForCompat(t *testing.T) {
 		UserInfoID: primitive.NewObjectID(),
 	}}
 	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: m})
-	if _, err := l.LoginV2(&pb.LoginVerifyReq{Email: "user@example.com", Password: "wrong"}); !errors.Is(err, model.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound, got %v", err)
+	if _, err := l.LoginV2(&pb.LoginVerifyReq{Email: "user@example.com", Password: "wrong"}); err == nil || err.Error() != "email or password is wrong" {
+		t.Fatalf("expected stable login business error, got %v", err)
 	}
 }
 
@@ -102,7 +101,7 @@ func TestLegacyLoginRejectsPlaintextPassword(t *testing.T) {
 		UserInfoID: primitive.NewObjectID(),
 	}}
 	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: m})
-	if _, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: "old-pass"}); !errors.Is(err, model.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound for plaintext on legacy method, got %v", err)
+	if _, err := l.Login(&pb.LoginVerifyReq{Email: "user@example.com", Password: "old-pass"}); err == nil || err.Error() != "email or password is wrong" {
+		t.Fatalf("expected stable login business error for plaintext on legacy method, got %v", err)
 	}
 }

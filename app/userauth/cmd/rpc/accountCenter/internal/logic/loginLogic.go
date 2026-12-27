@@ -32,10 +32,15 @@ func NewLoginLogic(ctx context.Context, svcCtx *svc.ServiceContext) *LoginLogic 
 func (l *LoginLogic) Login(in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error) {
 	userAuth, err := l.svcCtx.UserAuthClient.FindOneByEmail(l.ctx, tool.NormalizeEmail(in.Email))
 	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			tool.EqualizePasswordTiming(in.Password)
+			return nil, errors.New("email or password is wrong")
+		}
 		return nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(userAuth.Password), []byte(in.Password)) != 1 {
-		return nil, model.ErrNotFound
+		tool.EqualizePasswordTiming(in.Password)
+		return nil, errors.New("email or password is wrong")
 	}
 	return &pb.LoginVerifyResp{
 		ID: userAuth.UserInfoID.String()[10:34],
@@ -51,7 +56,7 @@ func (l *LoginLogic) LoginV2(in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error)
 		if errors.Is(err, model.ErrNotFound) {
 			// 未注册与密码错误走相等耗时路径，避免时序枚举邮箱。
 			tool.EqualizePasswordTiming(in.Password)
-			return nil, model.ErrNotFound
+			return nil, errors.New("email or password is wrong")
 		}
 		return nil, err
 	}
@@ -67,7 +72,7 @@ func (l *LoginLogic) LoginV2(in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error)
 		if !tool.IsBcryptHash(userAuth.Password) || tool.PasswordTooLong(in.Password) {
 			tool.EqualizePasswordTiming(in.Password)
 		}
-		return nil, model.ErrNotFound
+		return nil, errors.New("email or password is wrong")
 	}
 
 	return &pb.LoginVerifyResp{
