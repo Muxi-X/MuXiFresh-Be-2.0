@@ -32,9 +32,14 @@ func NewLoginLogic(ctx context.Context, svcCtx *svc.ServiceContext) *LoginLogic 
 func (l *LoginLogic) Login(in *pb.LoginVerifyReq) (*pb.LoginVerifyResp, error) {
 	userAuth, err := l.svcCtx.UserAuthClient.FindOneByEmail(l.ctx, tool.NormalizeEmail(in.Email))
 	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			tool.EqualizePasswordTiming(in.Password)
+			return nil, errors.New("email or password is wrong")
+		}
 		return nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(userAuth.Password), []byte(in.Password)) != 1 {
+		tool.EqualizePasswordTiming(in.Password)
 		return nil, errors.New("email or password is wrong")
 	}
 	return &pb.LoginVerifyResp{

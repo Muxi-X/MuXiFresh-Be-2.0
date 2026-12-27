@@ -29,7 +29,7 @@ type Config struct {
 	CaptchaConf      *CaptchaConf
 	EmailCodeExpired int
 	// TrustedProxyCIDRs 是限速中间件解析 X-Forwarded-For 时信任的代理网段，
-	// 留空时回退到内网段兼容模式；生产建议显式配置为实际 Caddy/gateway 网段。
+	// 必须在 user-auth 服务配置中显式填写实际 Caddy/gateway 网段，缺失会启动失败。
 	TrustedProxyCIDRs []string
 	JwtAuthChPass     struct {
 		AccessSecret string

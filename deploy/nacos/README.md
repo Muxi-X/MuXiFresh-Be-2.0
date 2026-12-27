@@ -39,6 +39,8 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 
 `gateway` 的中间件开关由代码收口：`Middlewares.Timeout` / `Middlewares.Gunzip` 固定为 `false`（透明反向代理要求响应体不被整包缓冲、请求体不被解压改写，即使 Nacos 写入 `true` 也会被覆盖）；`Middlewares.MaxBytes` 随 `MaxBytes` 是否为正自动开关。因此就中间件开关而言，`gateway` 无需在 Nacos 配置这三个字段；服务自身字段（`Name`、`Host`、`Port`、`Timeout`）、`MaxBytes` 与 `Upstreams` 仍需按服务配置填写。
 
+`user-auth` 服务配置必须包含顶层 `TrustedProxyCIDRs`（YAML 数组，按实际 Caddy/gateway 网段填写），限速中间件解析 `X-Forwarded-For` 时只信任这些代理网段；**缺失、为空或含非法 CIDR 时 `user-auth` 启动失败（fail closed）**，该字段写在 `infra` 或其它服务 Data ID 不会被读取。
+
 服务配置只保留自身语义：Etcd `Key`、端口、JWT 和业务参数。以下公共信息只能存在于 `infra`：
 
 - MongoDB URL、数据库名
@@ -48,7 +50,6 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 - 对象存储 AccessKey、SecretKey、Bucket、Domain
 - 中间件开关（`Middlewares`，如 `Recover`）
 - RPC 鉴权共享密钥（`RpcAuth.Token`）：服务间 RPC 调用鉴权，所有 RPC server/API client 共享；**缺失时全部服务启动失败（fail closed）**，上线前必须先配好
-- `user-auth` 的 `TrustedProxyCIDRs`：限速中间件解析 `X-Forwarded-For` 时信任的代理 CIDR 列表（YAML 数组，按实际 Caddy/gateway 网段填写）；**缺失或为空时 `user-auth` 启动失败（fail closed）**，避免信任宽泛内网来源被伪造 XFF 绕过限流
 
 ## 环境变量
 

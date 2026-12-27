@@ -1,43 +1,27 @@
 package logic
 
 import (
-	"sync"
-	"time"
+	"errors"
+
+	"github.com/zeromicro/go-zero/core/breaker"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-// legacyRPCModeTTL 控制发布窗口内降级到旧 RPC 协议的缓存时间：首次命中旧实例
-// 后短时间内直接走旧协议，避免重复 Unimplemented 触发客户端熔断；过期后重新探测，
-// 新实例全部上线后可自动切回新协议。
-const legacyRPCModeTTL = 30 * time.Second
-
-var legacyRPCModes = struct {
-	mu    sync.Mutex
-	until map[string]time.Time
-}{until: make(map[string]time.Time)}
-
-func legacyRPCModeActive(name string) bool {
-	legacyRPCModes.mu.Lock()
-	defer legacyRPCModes.mu.Unlock()
-	until, ok := legacyRPCModes.until[name]
-	if !ok {
+// shouldFallbackToLegacy 判断 V2 RPC 的失败是否属于发布窗口内旧实例/熔断导致，
+// 从而可以单请求降级到旧协议（由调用方确保旧协议只接收 MD5 摘要）。业务错误
+// （例如密码错误、邮箱已注册）不做降级，避免掩盖真实结果或重复执行写入。
+func shouldFallbackToLegacy(err error) bool {
+	if err == nil {
 		return false
 	}
-	if !time.Now().Before(until) {
-		delete(legacyRPCModes.until, name)
+	if errors.Is(err, breaker.ErrServiceUnavailable) {
+		return true
+	}
+	switch status.Code(err) {
+	case codes.Unimplemented, codes.Unavailable, codes.DeadlineExceeded, codes.DataLoss:
+		return true
+	default:
 		return false
 	}
-	return true
-}
-
-func markLegacyRPCMode(name string) {
-	legacyRPCModes.mu.Lock()
-	defer legacyRPCModes.mu.Unlock()
-	legacyRPCModes.until[name] = time.Now().Add(legacyRPCModeTTL)
-}
-
-// resetLegacyRPCModesForTest 供单测隔离共享的降级状态。
-func resetLegacyRPCModesForTest() {
-	legacyRPCModes.mu.Lock()
-	defer legacyRPCModes.mu.Unlock()
-	legacyRPCModes.until = make(map[string]time.Time)
 }

@@ -119,7 +119,6 @@ func TestLoginAcceptsLegacyMD5AndBcrypt(t *testing.T) {
 }
 
 func TestLoginAllowsLegacyPasswordOverBcryptLimit(t *testing.T) {
-	// 旧 MD5 账号可能存在超过 bcrypt 72 字节上限的密码，应允许登录且跳过升级。
 	password := strings.Repeat("中", 25) // 75 bytes
 	sum := md5.Sum([]byte(password))
 	uid := primitive.NewObjectID()
@@ -145,7 +144,6 @@ func TestLoginAllowsLegacyPasswordOverBcryptLimit(t *testing.T) {
 }
 
 func TestLoginSucceedsWhenUpgradeCASMisses(t *testing.T) {
-	// 并发改密使 CAS 条件更新未命中时，登录仍应成功且不报错。
 	sum := md5.Sum([]byte("legacy-pass"))
 	uid := primitive.NewObjectID()
 	authModel := &fakeLoginUserAuthModel{
@@ -186,6 +184,14 @@ func TestLoginRejectsWrongPassword(t *testing.T) {
 	}
 	if authModel.upgradeCalled {
 		t.Fatal("wrong password must not update stored hash")
+	}
+}
+
+func TestLoginNotFoundReturnsStableBusinessError(t *testing.T) {
+	m := &fakeLoginUserAuthModel{findErr: model.ErrNotFound}
+	l := NewLoginLogic(context.Background(), &svc.ServiceContext{UserAuthClient: m})
+	if _, err := l.LoginV2(&pb.LoginVerifyReq{Email: "missing@example.com", Password: "pw"}); err == nil || err.Error() != "email or password is wrong" {
+		t.Fatalf("expected stable login business error, got %v", err)
 	}
 }
 

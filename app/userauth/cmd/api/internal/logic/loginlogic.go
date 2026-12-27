@@ -6,8 +6,6 @@ import (
 	"MuXiFresh-Be-2.0/common/tool"
 	"context"
 	"github.com/golang-jwt/jwt/v4"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
@@ -40,17 +38,12 @@ func (l *LoginLogic) Login(req *types.LoginReq) (resp *types.LoginResp, err erro
 		})
 	}
 
-	if legacyRPCModeActive("login") {
+	loginResp, err = l.svcCtx.AccountCenterClient.LoginV2(l.ctx, &accountcenterclient.LoginVerifyReq{
+		Email:    req.UserName,
+		Password: req.Password,
+	})
+	if shouldFallbackToLegacy(err) {
 		loginResp, err = legacyLogin()
-	} else {
-		loginResp, err = l.svcCtx.AccountCenterClient.LoginV2(l.ctx, &accountcenterclient.LoginVerifyReq{
-			Email:    req.UserName,
-			Password: req.Password,
-		})
-		if status.Code(err) == codes.Unimplemented {
-			markLegacyRPCMode("login")
-			loginResp, err = legacyLogin()
-		}
 	}
 	if err != nil {
 		return nil, err
