@@ -8,9 +8,11 @@ from unittest.mock import patch
 import backend_release as release
 
 
-def run(number, conclusion="success", status="completed"):
+def run(number, conclusion="success", status="completed", event="push", branch="main"):
     return {
         "id": number,
+        "event": event,
+        "head_branch": branch,
         "run_number": number,
         "head_sha": f"{number:040x}",
         "status": status,
@@ -32,6 +34,24 @@ class ReleasePlanTests(unittest.TestCase):
         base, _ = release.baseline_for(runs, 13, 1, lambda _: jobs())
         self.assertEqual(base, run(10)["head_sha"])
         self.assertEqual(release.select_services(["app/form/a.go", "app/userauth/b.go"]), ["form", "userauth"])
+
+    def test_pr_validation_number_does_not_force_full_deploy(self):
+        runs = [run(10), run(11, "failure", event="pull_request", branch="feature"), run(12, None, "in_progress")]
+        def invalid_lookup(_):
+            self.fail("PR validation must not be queried as a production deploy")
+        base, _ = release.baseline_for(runs, 12, 1, invalid_lookup)
+        self.assertEqual(base, run(10)["head_sha"])
+
+    def test_successful_pr_does_not_become_baseline_or_block_rerun(self):
+        runs = [run(10), run(11, event="pull_request", branch="main"), run(12, None, "in_progress"),
+                run(13, event="pull_request", branch="feature")]
+        self.assertEqual(release.baseline_for(runs, 12, 1, lambda _: jobs())[0], run(10)["head_sha"])
+        release.ensure_fresh(runs, 12, 2, lambda _: jobs())
+
+    def test_pr_run_cannot_be_current_production_history(self):
+        with patch.object(release, "api", return_value={"workflow_runs": [run(11, event="pull_request", branch="main")]}):
+            with self.assertRaises(RuntimeError):
+                release.history("owner/repo", 11, 11, run(11)["head_sha"])
 
     def test_partial_deploy_overrides_diff_even_if_changes_reverted(self):
         runs = [run(10), run(11, "failure"), run(12, None, "in_progress")]

@@ -23,13 +23,20 @@ def api(path):
 
 
 def history(repo, run_id, run_number, sha):
-    data = api(f"repos/{repo}/actions/workflows/deploy.yaml/runs?branch=main&event=push&per_page=100")
+    # run_number is workflow-wide, including pull_request validation runs.
+    # Keep all event types here so a PR run does not look like missing history.
+    data = api(f"repos/{repo}/actions/workflows/deploy.yaml/runs?per_page=100")
     runs = data["workflow_runs"]
     current = next((run for run in runs if run["id"] == run_id), None)
-    if current is None or current["run_number"] != run_number or current["head_sha"] != sha:
+    if current is None or not production_run(current) or current["run_number"] != run_number or current["head_sha"] != sha:
         # An ambiguous/old rerun must not publish a potentially stale revision.
         raise RuntimeError("Current run unavailable in recent main deployment history; refusing deployment")
     return runs
+
+
+def production_run(run):
+    """Only main pushes are eligible for production deployment."""
+    return run["event"] == "push" and run["head_branch"] == "main"
 
 
 def may_have_deployed(run, get_jobs):
@@ -52,7 +59,7 @@ def may_have_deployed(run, get_jobs):
 
 def ensure_fresh(runs, run_number, attempt, get_jobs):
     for run in runs:
-        if run["run_number"] <= run_number:
+        if run["run_number"] <= run_number or not production_run(run):
             continue
         # Rerunning an obsolete run (including failed jobs only) can reuse an old
         # plan/artifacts. The newest run must reconcile instead.
@@ -69,7 +76,7 @@ def baseline_for(runs, run_number, attempt, get_jobs):
     if attempt > 1:
         return None, "rerun: reconcile all services"
     earlier = [r for r in runs if r["run_number"] < run_number]
-    successful = [r for r in earlier if r["status"] == "completed" and r["conclusion"] == "success"]
+    successful = [r for r in earlier if production_run(r) and r["status"] == "completed" and r["conclusion"] == "success"]
     if not successful:
         return None, "no successful deployment in visible history"
     baseline = max(successful, key=lambda r: r["run_number"])
@@ -78,6 +85,9 @@ def baseline_for(runs, run_number, attempt, get_jobs):
     if {r["run_number"] for r in between} != expected:
         return None, "incomplete deployment history"
     for run in between:
+        # PR validation cannot deploy or become the production baseline.
+        if not production_run(run):
+            continue
         if run["status"] != "completed" or may_have_deployed(run, get_jobs):
             return None, "intervening run may have partially deployed"
     return baseline["head_sha"], "last successful deployment"
