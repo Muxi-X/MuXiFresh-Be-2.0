@@ -34,6 +34,8 @@ const (
 func Load(c config.Config, client *redis.Redis) {
 	copier.Copy(&conf, c.CaptchaConf)
 	redisClient = client
+	CloseEmailRedis()
+	emailRedisClient = newPrivateEmailRedis(client, c.Infra.Redis.Tls)
 	EmailCodeExpired = c.EmailCodeExpired
 	if EmailCodeExpired <= 0 {
 		// 缺失时验证码会永不过期（或不合法），必须 fail fast。

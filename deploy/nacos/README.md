@@ -107,9 +107,9 @@ kafka-consumer-groups.sh --bootstrap-server <旧集群地址> --command-config <
 | --- | --- |
 | `email_delivery_enqueued` / `email_delivery_queue_full` | `queue_depth`、`queue_capacity`：队列水位快照 |
 | `email_delivery_started` | `queue_wait_ms`：入队至 worker 开始处理的时间 |
-| `email_delivery_attempt_failed` | `stage` 区分 Redis 检查和 SMTP，`attempt`、`smtp_ms`、`smtp_status`（无 SMTP 状态码为 0）、`error_type` |
+| `email_delivery_attempt_failed` | `stage` 区分 Redis 检查和 SMTP，均有 `attempt`、`error_type`；仅 `stage=smtp` 有 `smtp_ms`、`smtp_status`（无状态码为 0）、`permanent` |
 | `email_delivery_accepted` | `queue_wait_ms`、`smtp_ms`（本次成功尝试）、`elapsed_ms`（含排队、校验、退避和之前尝试）、`attempt` |
-| `email_delivery_dropped` / `email_delivery_exhausted` / `email_delivery_panic` | 任务终止；`reason=code_not_current` 表示验证码已过期、被消费或被重发覆盖，不是 SMTP 故障 |
+| `email_delivery_dropped` / `email_delivery_exhausted` / `email_delivery_panic` | 任务终止；exhausted 事件含 `last_stage`（最后失败环节）；`reason=code_not_current` 表示验证码已过期、被消费或被重发覆盖，不是 SMTP 故障 |
 
 例如在当前 Docker 部署中定位最近的邮件处理事件：
 
@@ -120,3 +120,5 @@ docker logs --since 30m auth 2>&1 | grep email_delivery_
 成功事件只表示 SMTP 上游接受 DATA，不代表邮件已经进入收件箱。若队列及 SMTP 耗时均很短而收件仍然延迟，继续检查邮件供应商投递记录和收件服务器信头。新投递日志不记录收件人地址、验证码或可能包含这些信息的 SMTP 响应原文。
 
 worker 在每次发送/重试前通过 Redis 非消费式检查验证码是否仍为当前有效码，不刷新 TTL；Redis 异常按有限重试处理，不盲发。已进入 SMTP 会话的邮件不能被撤回，重发与 SMTP 投递之间仍存在竞争窗口，注册校验始终以 Redis 中当前码为准。
+
+邮箱验证码及发码配额脚本使用独立 Redis 连接池，不经过 go-zero 会输出命令参数的慢查询 hook；其余 Redis 调用保持原有路径。Redis 检查超时为每次 2 秒，四次检查均超时时加上退避最多约 11 秒。TLS 启用时邮箱连接池校验服务端证书，请确保连接使用可信证书。

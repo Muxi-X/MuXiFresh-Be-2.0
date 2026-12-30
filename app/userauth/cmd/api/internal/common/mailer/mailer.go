@@ -215,6 +215,7 @@ func (m *Mailer) Close() {
 func (m *Mailer) deliverQueued(msg queuedMessage) {
 	queueWait := time.Since(msg.enqueuedAt).Milliseconds()
 	logx.Infow("email_delivery_started", msg.field(), logx.Field("queue_wait_ms", queueWait), logx.Field("queue_depth", len(m.queue)), logx.Field("queue_capacity", cap(m.queue)))
+	lastStage := "smtp"
 	for attempt := 1; attempt <= maxSendAttempts; attempt++ {
 		if attempt > 1 {
 			sleep(time.Duration(attempt-1) * sendRetryDelay)
@@ -225,6 +226,7 @@ func (m *Mailer) deliverQueued(msg queuedMessage) {
 			current, err := m.check(ctx, msg.Type, msg.Email, msg.RandCode)
 			cancel()
 			if err != nil {
+				lastStage = "code_check"
 				// Redis 不确定时不发送可能已失效的码，消耗一次重试预算。
 				logx.Errorw("email_delivery_attempt_failed", msg.field(), msg.elapsed(), logx.Field("stage", "code_check"), logx.Field("attempt", attempt), logx.Field("error_type", fmt.Sprintf("%T", err)))
 				continue
@@ -235,6 +237,7 @@ func (m *Mailer) deliverQueued(msg queuedMessage) {
 			}
 		}
 
+		lastStage = "smtp"
 		start := time.Now()
 		err := m.sender(msg.Email, msg.Type, msg.RandCode, msg.ExpireMinutes)
 		smtpMs := time.Since(start).Milliseconds()
@@ -256,5 +259,5 @@ func (m *Mailer) deliverQueued(msg queuedMessage) {
 			return
 		}
 	}
-	logx.Errorw("email_delivery_exhausted", msg.field(), msg.elapsed(), logx.Field("attempts", maxSendAttempts), logx.Field("queue_depth", len(m.queue)), logx.Field("queue_capacity", cap(m.queue)))
+	logx.Errorw("email_delivery_exhausted", msg.field(), msg.elapsed(), logx.Field("attempts", maxSendAttempts), logx.Field("last_stage", lastStage), logx.Field("queue_depth", len(m.queue)), logx.Field("queue_capacity", cap(m.queue)))
 }

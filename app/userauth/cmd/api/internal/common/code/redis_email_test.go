@@ -1,12 +1,15 @@
 package code
 
 import (
+	"bytes"
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
@@ -15,11 +18,15 @@ func withMiniredis(t *testing.T) *miniredis.Miniredis {
 
 	server := miniredis.RunT(t)
 	previousClient := redisClient
+	previousEmailClient := emailRedisClient
 	previousExpired := EmailCodeExpired
 	redisClient = redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"})
+	emailRedisClient = newPrivateEmailRedis(redisClient, false)
 	// 生产由 code.Load 从配置注入，测试里显式设置以模拟真实 TTL。
 	EmailCodeExpired = 10
 	t.Cleanup(func() {
+		CloseEmailRedis()
+		emailRedisClient = previousEmailClient
 		redisClient = previousClient
 		EmailCodeExpired = previousExpired
 	})
@@ -513,4 +520,54 @@ func TestIsEmailCodeCurrentDoesNotConsumeOrExtendTTL(t *testing.T) {
 	}
 	server.FastForward(time.Duration(EmailCodeExpired) * time.Minute)
 	check("expired", false)
+}
+
+func TestEmailRedisDoesNotLogSensitiveCommandArguments(t *testing.T) {
+	withMiniredis(t)
+	var output bytes.Buffer
+	previous := logx.Reset()
+	logx.SetWriter(logx.NewWriter(&output))
+	t.Cleanup(func() {
+		logx.Reset()
+		if previous != nil {
+			logx.SetWriter(previous)
+		}
+	})
+	// Force even fast calls through the dependency's slow-log path if
+	// someone accidentally switches these operations back to go-zero.
+	redis.SetSlowThreshold(time.Nanosecond)
+	t.Cleanup(func() { redis.SetSlowThreshold(100 * time.Millisecond) })
+	// Positive control: the pinned go-zero hook really is active.
+	if _, err := redisClient.Eval(`return 1`, []string{"slow-log-control"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "slow-log-control") {
+		t.Fatal("slow-log positive control did not fire")
+	}
+	output.Reset()
+	const prefix, mailbox, value = "register", "sensitive@example.com", "SECRET-123"
+	ctx := context.Background()
+	if err := SetEmailCode(prefix, mailbox, value); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := IsEmailCodeCurrent(ctx, prefix, mailbox, value); err != nil || !ok {
+		t.Fatalf("check: %v %v", ok, err)
+	}
+	if !VerifyEmailCode(prefix, mailbox, value) {
+		t.Fatal("consume failed")
+	}
+	if err := RestoreEmailCode(prefix, mailbox, value); err != nil {
+		t.Fatal(err)
+	}
+	if err := DelEmailCodeIfMatch(prefix, mailbox, value); err != nil {
+		t.Fatal(err)
+	}
+	if ok, token, err := TakeSendCodeQuota(ctx, mailbox); err != nil || !ok {
+		t.Fatalf("quota: %v %v", ok, err)
+	} else if err := ReleaseSendCodeQuota(ctx, mailbox, token); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), mailbox) || strings.Contains(output.String(), value) {
+		t.Fatal("sensitive Redis arguments were logged")
+	}
 }
