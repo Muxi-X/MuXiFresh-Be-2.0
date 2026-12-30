@@ -1,12 +1,15 @@
 package code
 
 import (
+	"bytes"
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
@@ -15,11 +18,19 @@ func withMiniredis(t *testing.T) *miniredis.Miniredis {
 
 	server := miniredis.RunT(t)
 	previousClient := redisClient
+	previousEmailClient := emailRedisClient
 	previousExpired := EmailCodeExpired
 	redisClient = redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"})
+	privateClient, err := newPrivateEmailRedis(redisClient, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emailRedisClient = privateClient
 	// 生产由 code.Load 从配置注入，测试里显式设置以模拟真实 TTL。
 	EmailCodeExpired = 10
 	t.Cleanup(func() {
+		CloseEmailRedis()
+		emailRedisClient = previousEmailClient
 		redisClient = previousClient
 		EmailCodeExpired = previousExpired
 	})
@@ -473,5 +484,94 @@ func TestReserveSendCodeQuotaScriptIsIdempotentForSameToken(t *testing.T) {
 	}
 	if v, ok := res.(int64); !ok || v != 0 {
 		t.Fatalf("quota should remain exhausted for a new token, got %v", res)
+	}
+}
+
+func TestIsEmailCodeCurrentDoesNotConsumeOrExtendTTL(t *testing.T) {
+	server := withMiniredis(t)
+	ctx := context.Background()
+	const prefix, email = "register", "user@example.com"
+	check := func(value string, want bool) {
+		t.Helper()
+		got, err := IsEmailCodeCurrent(ctx, prefix, email, value)
+		if err != nil || got != want {
+			t.Fatalf("current check got %v, %v, want %v", got, err, want)
+		}
+	}
+	check("first", false)
+	if err := SetEmailCode(prefix, email, "first"); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(time.Minute)
+	before := server.TTL(prefix + email)
+	check("first", true)
+	check("wrong", false)
+	check("", false)
+	if got := server.TTL(prefix + email); got != before {
+		t.Fatalf("TTL changed: %v -> %v", before, got)
+	}
+	if err := SetEmailCode(prefix, email, "new"); err != nil {
+		t.Fatal(err)
+	}
+	check("first", false)
+	check("new", true)
+	if !VerifyEmailCode(prefix, email, "new") {
+		t.Fatal("current check consumed code")
+	}
+	check("new", false)
+	if err := SetEmailCode(prefix, email, "expired"); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(time.Duration(EmailCodeExpired) * time.Minute)
+	check("expired", false)
+}
+
+func TestEmailRedisDoesNotLogSensitiveCommandArguments(t *testing.T) {
+	withMiniredis(t)
+	var output bytes.Buffer
+	previous := logx.Reset()
+	logx.SetWriter(logx.NewWriter(&output))
+	t.Cleanup(func() {
+		logx.Reset()
+		if previous != nil {
+			logx.SetWriter(previous)
+		}
+	})
+	// Force even fast calls through the dependency's slow-log path if
+	// someone accidentally switches these operations back to go-zero.
+	redis.SetSlowThreshold(time.Nanosecond)
+	t.Cleanup(func() { redis.SetSlowThreshold(100 * time.Millisecond) })
+	// Positive control: the pinned go-zero hook really is active.
+	if _, err := redisClient.Eval(`return 1`, []string{"slow-log-control"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "slow-log-control") {
+		t.Fatal("slow-log positive control did not fire")
+	}
+	output.Reset()
+	const prefix, mailbox, value = "register", "sensitive@example.com", "SECRET-123"
+	ctx := context.Background()
+	if err := SetEmailCode(prefix, mailbox, value); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := IsEmailCodeCurrent(ctx, prefix, mailbox, value); err != nil || !ok {
+		t.Fatalf("check: %v %v", ok, err)
+	}
+	if !VerifyEmailCode(prefix, mailbox, value) {
+		t.Fatal("consume failed")
+	}
+	if err := RestoreEmailCode(prefix, mailbox, value); err != nil {
+		t.Fatal(err)
+	}
+	if err := DelEmailCodeIfMatch(prefix, mailbox, value); err != nil {
+		t.Fatal(err)
+	}
+	if ok, token, err := TakeSendCodeQuota(ctx, mailbox); err != nil || !ok {
+		t.Fatalf("quota: %v %v", ok, err)
+	} else if err := ReleaseSendCodeQuota(ctx, mailbox, token); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), mailbox) || strings.Contains(output.String(), value) {
+		t.Fatal("sensitive Redis arguments were logged")
 	}
 }

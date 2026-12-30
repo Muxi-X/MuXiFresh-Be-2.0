@@ -82,7 +82,7 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 		ExpireMinutes: code.EmailCodeExpired,
 	}
 
-	if err = l.svcCtx.Mailer.Enqueue(body); err != nil {
+	if err = l.svcCtx.Mailer.EnqueueContext(l.ctx, body); err != nil {
 		l.rollback(email, req.Type, randCode)
 		l.releaseQuota(email, quotaToken)
 		// 队列满/已关闭是运维状态而非用户输入问题，日志记细节，

@@ -30,7 +30,8 @@ func TestSendVerificationCodeHandlerQuotaReturns429(t *testing.T) {
 		Mailer:      queue,
 		RedisClient: redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}),
 	}
-	code.Load(cfg, svcCtx)
+	code.Load(cfg, svcCtx.RedisClient)
+	t.Cleanup(func() { queue.Close(); code.CloseEmailRedis() })
 	handler := SendVerificationCodeHandler(svcCtx)
 
 	do := func() *httptest.ResponseRecorder {

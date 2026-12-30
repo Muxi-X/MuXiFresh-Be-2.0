@@ -98,3 +98,27 @@ kafka-consumer-groups.sh --bootstrap-server <旧集群地址> --command-config <
 
 1. 触发一次验证码接口，确认能收到邮件。
 2. 删除配置前，把 `infra` 的 `Kafka` 段与 `user-auth` 的 `KqConf`、`KqConsumerConf` 原值另存一份。回滚到旧镜像时需要这些字段，粘回去比重建更快。
+
+### 进程内投递的排查
+
+发码接口成功只代表验证码已经写入 Redis 且邮件成功入队，不代表 SMTP 或收件箱已经收到。新版本使用结构化日志记录每个独立投递任务的 `job_id`（不是验证码或用户标识）；入队事件带请求上下文，后续 worker 事件按此 ID 关联。日志顺序可能因并发交错。
+
+| 事件 | 关注字段及含义 |
+| --- | --- |
+| `email_delivery_enqueued` / `email_delivery_queue_full` | `queue_depth`、`queue_capacity`：队列水位快照 |
+| `email_delivery_started` | `queue_wait_ms`：入队至 worker 开始处理的时间 |
+| `email_delivery_attempt_failed` | `stage` 区分 Redis 检查和 SMTP，均有 `attempt`、`error_type`；仅 `stage=smtp` 有 `smtp_ms`、`smtp_status`（无状态码为 0）、`permanent` |
+| `email_delivery_accepted` | `queue_wait_ms`、`smtp_ms`（本次成功尝试）、`elapsed_ms`（含排队、校验、退避和之前尝试）、`attempt` |
+| `email_delivery_dropped` / `email_delivery_exhausted` / `email_delivery_panic` | 任务终止；exhausted 事件含 `last_stage`（最后失败环节）；`reason=code_not_current` 表示验证码已过期、被消费或被重发覆盖，不是 SMTP 故障 |
+
+例如在当前 Docker 部署中定位最近的邮件处理事件：
+
+```sh
+docker logs --since 30m auth 2>&1 | grep email_delivery_
+```
+
+成功事件只表示 SMTP 上游接受 DATA，不代表邮件已经进入收件箱。若队列及 SMTP 耗时均很短而收件仍然延迟，继续检查邮件供应商投递记录和收件服务器信头。新投递日志不记录收件人地址、验证码或可能包含这些信息的 SMTP 响应原文。
+
+worker 在每次发送/重试前通过 Redis 非消费式检查验证码是否仍为当前有效码，不刷新 TTL；Redis 异常按有限重试处理，不盲发。已进入 SMTP 会话的邮件不能被撤回，重发与 SMTP 投递之间仍存在竞争窗口，注册校验始终以 Redis 中当前码为准。
+
+邮箱验证码及发码配额脚本使用独立 Redis 连接池，不经过 go-zero 会输出命令参数的慢查询 hook；其余 Redis 调用保持原有路径。Redis 检查每次设 2 秒 context deadline，涵盖连接池等待、TCP/TLS 握手、命令读写和 Redis 客户端重试退避；四次均耗尽预算加上 worker 退避约 11 秒（预算估算，不是严格墙钟上限：例如 SDK 集群元数据锁等待、调度及日志开销可能额外耗时）。独立邮箱连接池启动 PING 同样使用 2 秒 context deadline；失败则关闭连接池并拒绝启动。TLS 启用时，与旧 go-zero 连接池不同，邮箱连接池严格校验 TLS 1.2+ 服务端证书及连接主机名（集群节点同样校验，不跳过验证），部署前须确保所有可能连接的 Redis 节点均使用系统信任的 CA 签发的证书；不需要修改配置字段。不使用 TLS 的现有部署不受此变化影响。

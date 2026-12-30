@@ -25,7 +25,8 @@ func TestVerifyCaptchaLogicMismatchAndStorageError(t *testing.T) {
 		Config:      cfg,
 		RedisClient: redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}),
 	}
-	code.Load(cfg, svcCtx)
+	code.Load(cfg, svcCtx.RedisClient)
+	t.Cleanup(code.CloseEmailRedis)
 	if err := svcCtx.RedisClient.Setex("fresh:captcha:img1", "1234", 60); err != nil {
 		t.Fatalf("set captcha: %v", err)
 	}

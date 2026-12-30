@@ -36,6 +36,7 @@ func main() {
 	// 先关它会让 drain 阶段的日志写不进配置的日志文件。
 	defer func() {
 		ctx.Mailer.Close()
+		code.CloseEmailRedis()
 		server.Stop()
 	}()
 	rateLimiter, err := middleware.NewRateLimiter(ctx.RedisClient, c.TrustedProxyCIDRs...)
@@ -46,7 +47,7 @@ func main() {
 	handler.RegisterHandlers(server, ctx)
 
 	//加载captcha redis 和 配置
-	code.Load(c, ctx)
+	code.Load(c, ctx.RedisClient)
 	//加载图床配置
 	tube.Load(c)
 

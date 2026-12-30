@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -46,6 +47,13 @@ if redis.call('get', KEYS[2]) == ARGV[1] then
 		redis.call('del', KEYS[2])
 		return 1
 	end
+end
+return 0`
+
+	// 投递前只读检查：旧码已过期、被消费或被重发覆盖时，跳过邮件。
+	currentEmailCodeScript = `
+if redis.call('get', KEYS[1]) == ARGV[1] and redis.call('pttl', KEYS[1]) > 0 then
+    return 1
 end
 return 0`
 
@@ -92,15 +100,34 @@ func usedCodeKey(prefix string, key string) string {
 var quotaNow = time.Now
 
 func SetEmailCode(prefix string, key string, value string) error {
-	_, err := redisClient.Eval(setEmailCodeScript,
+	_, err := emailRedisClient.Eval(setEmailCodeScript,
 		[]string{prefix + key, usedCodeKey(prefix, key)}, value, emailCodeTTL())
 	return err
+}
+
+// IsEmailCodeCurrent 检查队列中的码是否仍有效，不消费验证码也不延长 TTL。
+func IsEmailCodeCurrent(ctx context.Context, prefix, key, value string) (bool, error) {
+	if value == "" {
+		return false, nil
+	}
+	if emailRedisClient == nil {
+		return false, errors.New("email code redis not initialized")
+	}
+	matched, err := emailRedisClient.EvalCtx(ctx, currentEmailCodeScript, []string{prefix + key}, value)
+	if err != nil {
+		return false, err
+	}
+	result, ok := matched.(int64)
+	if !ok {
+		return false, fmt.Errorf("unexpected email code check result type %T", matched)
+	}
+	return result == 1, nil
 }
 
 // DelEmailCodeIfMatch removes the code only when it still equals value, so a
 // rollback cannot delete a newer code written by a concurrent resend.
 func DelEmailCodeIfMatch(prefix string, key string, value string) error {
-	_, err := redisClient.Eval(deleteEmailCodeIfMatchScript, []string{prefix + key}, value)
+	_, err := emailRedisClient.Eval(deleteEmailCodeIfMatchScript, []string{prefix + key}, value)
 	return err
 }
 
@@ -110,7 +137,7 @@ func DelEmailCodeIfMatch(prefix string, key string, value string) error {
 // and the original deadline has not passed, so a superseded or expired code is
 // never revived. The restored code keeps the original remaining lifetime.
 func RestoreEmailCode(prefix string, key string, value string) error {
-	_, err := redisClient.Eval(restoreEmailCodeScript,
+	_, err := emailRedisClient.Eval(restoreEmailCodeScript,
 		[]string{prefix + key, usedCodeKey(prefix, key)}, value)
 	return err
 }
@@ -119,7 +146,7 @@ func VerifyEmailCode(prefix string, key string, value string) bool {
 	if value == "" {
 		return false
 	}
-	matched, err := redisClient.Eval(consumeEmailCodeScript,
+	matched, err := emailRedisClient.Eval(consumeEmailCodeScript,
 		[]string{prefix + key, usedCodeKey(prefix, key)}, value)
 	if err != nil {
 		return false
@@ -131,14 +158,14 @@ func VerifyEmailCode(prefix string, key string, value string) bool {
 // TakeSendCodeQuota 原子预占按邮箱统计的实际发码配额；需在校验通过后调用。
 // 返回的预占标识用于失败回滚，避免旧窗口的迟到归还误扣新窗口额度。
 func TakeSendCodeQuota(ctx context.Context, email string) (bool, string, error) {
-	if redisClient == nil {
+	if emailRedisClient == nil {
 		return false, "", errors.New("send code quota redis not initialized")
 	}
 	token, err := newQuotaToken()
 	if err != nil {
 		return false, "", err
 	}
-	reserved, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript,
+	reserved, err := emailRedisClient.EvalCtx(ctx, reserveSendCodeQuotaScript,
 		[]string{SendCodeQuotaPrefix + email},
 		quotaNow().UnixMilli(), SendCodeQuotaPeriod*1000, SendCodeQuota, token)
 	if err != nil {
@@ -159,13 +186,13 @@ func TakeSendCodeQuota(ctx context.Context, email string) (bool, string, error) 
 // ReleaseSendCodeQuota 按预占标识归还一次已扣减的发码配额；仅用于已扣减但发码
 // 失败的回滚路径，重复归还或旧窗口的迟到归还都只会移除已不存在的成员。
 func ReleaseSendCodeQuota(ctx context.Context, email string, token string) error {
-	if redisClient == nil {
+	if emailRedisClient == nil {
 		return errors.New("send code quota redis not initialized")
 	}
 	if token == "" {
 		return errors.New("empty send code quota token")
 	}
-	_, err := redisClient.EvalCtx(ctx, releaseSendCodeQuotaScript,
+	_, err := emailRedisClient.EvalCtx(ctx, releaseSendCodeQuotaScript,
 		[]string{SendCodeQuotaPrefix + email}, token)
 	return err
 }
