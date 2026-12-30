@@ -36,7 +36,7 @@ func TestAdmissionRowsByCycle(t *testing.T) {
 	}
 	s.ScheduleClient.(*reviewSchedules).schedules[0].AdmissionStatus = globalKey.Internship
 	rows := func(filter string) []types.Row {
-		out, err := buildReviewRows(context.Background(), s, "", "", "", filter, time.Time{}, time.Time{})
+		out, err := buildReviewRows(context.Background(), s, "", "", "", filter, time.Time{}, time.Time{}, []string{"2026autumn"})
 		if err != nil {
 			t.Fatal(err)
 		}

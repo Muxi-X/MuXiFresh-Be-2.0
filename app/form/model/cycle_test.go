@@ -50,3 +50,31 @@ func TestEffectiveCycle(t *testing.T) {
 		t.Errorf("form without cycle/createAt must not be treated as current cycle, got %q", got)
 	}
 }
+
+func TestEarly2027SpringBoundary(t *testing.T) {
+	open := time.Date(2026, time.December, 30, 20, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	for _, tc := range []struct {
+		at    time.Time
+		cycle string
+	}{
+		{open.Add(-time.Nanosecond), "2026autumn"},
+		{open, "2027spring"},
+		{open.Add(time.Hour), "2027spring"},
+		{time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC), "2027spring"},
+		{time.Date(2027, time.July, 1, 0, 0, 0, 0, time.UTC), "2027autumn"},
+		{time.Date(2027, time.December, 30, 20, 30, 0, 0, time.UTC), "2027autumn"},
+	} {
+		if got := CycleOf(tc.at); got != tc.cycle {
+			t.Fatalf("at %v got %s, want %s", tc.at, got, tc.cycle)
+		}
+	}
+	_, autumnEnd, _ := ReviewWindow(2026, "autumn")
+	springStart, _, cycles := ReviewWindow(2027, "spring")
+	if !autumnEnd.Add(time.Nanosecond).Equal(springStart) || !springStart.Equal(open) || len(cycles) != 1 || cycles[0] != "2027spring" {
+		t.Fatalf("misaligned review windows: %v %v %v", autumnEnd, springStart, cycles)
+	}
+	allStart, _, allCycles := ReviewWindow(2027, "")
+	if !allStart.Equal(open) || len(allCycles) != 2 {
+		t.Fatal("year filter must include early spring")
+	}
+}

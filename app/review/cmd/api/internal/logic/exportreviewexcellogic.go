@@ -1,6 +1,7 @@
 package logic
 
 import (
+	formModel "MuXiFresh-Be-2.0/app/form/model"
 	"MuXiFresh-Be-2.0/app/review/cmd/api/internal/svc"
 	"MuXiFresh-Be-2.0/app/review/cmd/api/internal/types"
 	"MuXiFresh-Be-2.0/app/user/cmd/rpc/user/userclient"
@@ -48,9 +49,9 @@ func (l *ExportReviewExcelLogic) ExportReviewExcel(req *types.ExportReviewExcelR
 	}
 
 	// 届次窗口与 form 的 CycleOf 分界对齐（含春招 6/30 边界），与 GetReview 共用
-	startTime, endTime := seasonWindow(req.Year, req.Season)
+	startTime, endTime, cycles := formModel.ReviewWindow(req.Year, req.Season)
 
-	rows, err := buildReviewRows(l.ctx, l.svcCtx, groupFilter(req.Group), req.School, req.Grade, req.Status, startTime, endTime)
+	rows, err := buildReviewRows(l.ctx, l.svcCtx, groupFilter(req.Group), req.School, req.Grade, req.Status, startTime, endTime, cycles)
 	if err != nil {
 		return nil, "", err
 	}

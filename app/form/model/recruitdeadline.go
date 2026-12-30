@@ -38,9 +38,13 @@ func ParseCycle(cycle string) (year int, season string, ok bool) {
 }
 
 // DefaultDeadlineForCycle 返回届次的默认报名截止时间。
-// 秋招默认该年 10-06 23:59:00（东八区）；春招无默认值，返回 ok=false。
+// 秋招默认该年 10-06 23:59:00（东八区）；2027 春招暂定 5-31 23:59:59；其他春招无默认值。
+// Mongo 中该届次的管理员设置始终优先。
 func DefaultDeadlineForCycle(cycle string) (time.Time, bool) {
 	year, season, ok := ParseCycle(cycle)
+	if ok && year == 2027 && season == cycleSeasonSpring {
+		return time.Date(2027, time.May, 31, 23, 59, 59, 0, deadlineLocation), true
+	}
 	if !ok || season != cycleSeasonAutumn {
 		return time.Time{}, false
 	}

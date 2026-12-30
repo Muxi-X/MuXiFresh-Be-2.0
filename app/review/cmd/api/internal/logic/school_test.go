@@ -21,7 +21,7 @@ type reviewForms struct {
 	forms []*model.EntryForm
 }
 
-func (m *reviewForms) FindByGroup(context.Context, string, string, time.Time, time.Time) ([]*model.EntryForm, error) {
+func (m *reviewForms) FindByGroup(context.Context, string, string, time.Time, time.Time, []string) ([]*model.EntryForm, error) {
 	return m.forms, nil
 }
 
