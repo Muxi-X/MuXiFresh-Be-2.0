@@ -1,15 +1,25 @@
 package mailer
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"net/textproto"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/email"
+	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 // newTestMailer 构造一个不处理队列的 Mailer，用于直接测 deliver。
@@ -42,7 +52,7 @@ func TestDeliverRetriesTransientFailureThenSucceeds(t *testing.T) {
 		return nil
 	}
 
-	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliverQueued(queuedMessage{Message: Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"}, enqueuedAt: time.Now()})
 
 	if attempts != maxSendAttempts {
 		t.Fatalf("expected %d attempts, got %d", maxSendAttempts, attempts)
@@ -58,7 +68,7 @@ func TestDeliverStopsAfterExhaustingRetries(t *testing.T) {
 		return errors.New("smtp down")
 	}
 
-	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliverQueued(queuedMessage{Message: Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"}, enqueuedAt: time.Now()})
 
 	if attempts != maxSendAttempts {
 		t.Fatalf("expected %d attempts, got %d", maxSendAttempts, attempts)
@@ -74,7 +84,7 @@ func TestDeliverDoesNotRetryPermanentFailure(t *testing.T) {
 		return email.ErrInvalidEmailType
 	}
 
-	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "bogus", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliverQueued(queuedMessage{Message: Message{Email: "a@b.com", Type: "bogus", RandCode: "ABC123"}, enqueuedAt: time.Now()})
 
 	if attempts != 1 {
 		t.Fatalf("permanent failure must not be retried, got %d attempts", attempts)
@@ -90,7 +100,7 @@ func TestDeliverDoesNotRetrySMTP5xx(t *testing.T) {
 		return &textproto.Error{Code: 550, Msg: "mailbox unavailable"}
 	}
 
-	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"})
+	newTestMailer(t, sender).deliverQueued(queuedMessage{Message: Message{Email: "a@b.com", Type: "set_password", RandCode: "ABC123"}, enqueuedAt: time.Now()})
 
 	if attempts != 1 {
 		t.Fatalf("SMTP 5xx must not be retried, got %d attempts", attempts)
@@ -104,7 +114,7 @@ func TestDeliverPassesCodeThrough(t *testing.T) {
 		return nil
 	}
 
-	newTestMailer(t, sender).deliver(Message{Email: "a@b.com", Type: "set_password", RandCode: "XYZ789"})
+	newTestMailer(t, sender).deliverQueued(queuedMessage{Message: Message{Email: "a@b.com", Type: "set_password", RandCode: "XYZ789"}, enqueuedAt: time.Now()})
 
 	if gotCode != "XYZ789" {
 		t.Fatalf("expected code XYZ789, got %q", gotCode)
@@ -327,4 +337,171 @@ func TestNewPanicsBeforeEmailLoad(t *testing.T) {
 	}()
 
 	New()
+}
+
+func TestQueuedExpiredAndSupersededCodeSkipped(t *testing.T) {
+	server := miniredis.RunT(t)
+	code.Load(config.Config{EmailCodeExpired: 10, CaptchaConf: &config.CaptchaConf{}}, redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	delivered := make(chan string, 4)
+	m := newWithSenderAndChecker(4, 1, func(mailbox, typ, value string, expireMinutes int) error {
+		if mailbox == "blocking@example.com" {
+			close(started)
+			<-unblock
+		}
+		delivered <- value
+		return nil
+	}, code.IsEmailCodeCurrent)
+	var once sync.Once
+	release := func() { once.Do(func() { close(unblock) }) }
+	t.Cleanup(func() { release(); m.Close() })
+	enqueue := func(mailbox, value string) {
+		t.Helper()
+		if err := code.SetEmailCode("register", mailbox, value); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Enqueue(Message{Email: mailbox, Type: "register", RandCode: value, ExpireMinutes: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("blocking@example.com", "blocking")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not start")
+	}
+	enqueue("superseded@example.com", "old")
+	enqueue("expired@example.com", "expired")
+	server.SetTTL("registerexpired@example.com", time.Second)
+	server.FastForward(2 * time.Second)
+	enqueue("superseded@example.com", "latest")
+	release()
+	m.Close()
+	close(delivered)
+	var got []string
+	for value := range delivered {
+		got = append(got, value)
+	}
+	if strings.Join(got, ",") != "blocking,latest" {
+		t.Fatalf("unexpected SMTP calls: %v", got)
+	}
+	if !code.VerifyEmailCode("register", "superseded@example.com", "latest") {
+		t.Fatal("delivery consumed most recent code")
+	}
+}
+
+func TestDeliverRechecksAfterSMTPFailure(t *testing.T) {
+	stubSleep(t)
+	checks, sends := 0, 0
+	m := newWithSenderAndChecker(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
+		sends++
+		return errors.New("transient")
+	}, func(ctx context.Context, typ, mailbox, value string) (bool, error) {
+		checks++
+		return checks == 1, nil
+	})
+	t.Cleanup(m.Close)
+	m.deliverQueued(queuedMessage{Message: Message{Email: "a@b.com", Type: "register", RandCode: "ABC123"}, enqueuedAt: time.Now()})
+	if checks != 2 || sends != 1 {
+		t.Fatalf("checks=%d sends=%d; stale retry was not stopped", checks, sends)
+	}
+}
+
+func TestDeliverRetriesCodeCheckButNeverSendsOnUnknownState(t *testing.T) {
+	stubSleep(t)
+	for _, recoverCheck := range []bool{false, true} {
+		checks, sends := 0, 0
+		m := newWithSenderAndChecker(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
+			sends++
+			return nil
+		}, func(ctx context.Context, typ, mailbox, value string) (bool, error) {
+			checks++
+			if _, ok := ctx.Deadline(); !ok {
+				t.Error("missing code check deadline")
+			}
+			if recoverCheck && checks == 2 {
+				return true, nil
+			}
+			return false, errors.New("redis unavailable")
+		})
+		m.deliverQueued(queuedMessage{Message: Message{Email: "a@b.com", Type: "register", RandCode: "ABC123"}, enqueuedAt: time.Now()})
+		m.Close()
+		if recoverCheck {
+			if checks != 2 || sends != 1 {
+				t.Fatalf("recovered: checks=%d sends=%d", checks, sends)
+			}
+		} else if checks != maxSendAttempts || sends != 0 {
+			t.Fatalf("unavailable: checks=%d sends=%d", checks, sends)
+		}
+	}
+}
+
+func TestDeliveryLogsCorrelateAttemptsWithoutRecipientOrCode(t *testing.T) {
+	stubSleep(t)
+	var output bytes.Buffer
+	previous := logx.Reset()
+	logx.SetWriter(logx.NewWriter(&output))
+	t.Cleanup(func() {
+		logx.Reset()
+		if previous != nil {
+			logx.SetWriter(previous)
+		}
+	})
+	const mailbox, value = "private@example.com", "SECRET123"
+	attempts := 0
+	m := NewWithSender(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
+		attempts++
+		if attempts == 1 {
+			return &textproto.Error{Code: 451, Msg: mailbox + " " + value}
+		}
+		return nil
+	})
+	if err := m.Enqueue(Message{Email: mailbox, Type: "register", RandCode: value}); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	logs := output.String()
+	if strings.Contains(logs, mailbox) || strings.Contains(logs, value) {
+		t.Fatal("delivery logs leaked recipient or code")
+	}
+	var jobID string
+	events := map[string]map[string]any{}
+	for _, line := range strings.Split(logs, "\n") {
+		if !strings.Contains(line, "email_delivery_") {
+			continue
+		}
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("parse log event: %v", err)
+		}
+		id, ok := event["job_id"].(string)
+		if !ok || id == "" {
+			t.Fatal("delivery event missing job ID")
+		}
+		if jobID == "" {
+			jobID = id
+		} else if jobID != id {
+			t.Fatal("inconsistent job IDs")
+		}
+		name, ok := event["content"].(string)
+		if !ok {
+			t.Fatal("missing log content")
+		}
+		events[name] = event
+	}
+	for _, marker := range []string{"email_delivery_enqueued", "email_delivery_started", "email_delivery_attempt_failed", "email_delivery_accepted"} {
+		if events[marker] == nil {
+			t.Errorf("missing event %s", marker)
+		}
+	}
+	accepted := events["email_delivery_accepted"]
+	for _, field := range []string{"queue_wait_ms", "smtp_ms", "elapsed_ms"} {
+		if v, ok := accepted[field].(float64); !ok || v < 0 {
+			t.Errorf("missing/invalid metric %s", field)
+		}
+	}
+	if accepted["attempt"] != float64(2) || events["email_delivery_attempt_failed"]["smtp_status"] != float64(451) {
+		t.Error("missing SMTP retry status")
+	}
 }

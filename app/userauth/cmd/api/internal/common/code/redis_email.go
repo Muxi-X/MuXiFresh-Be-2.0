@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -46,6 +47,13 @@ if redis.call('get', KEYS[2]) == ARGV[1] then
 		redis.call('del', KEYS[2])
 		return 1
 	end
+end
+return 0`
+
+	// 投递前只读检查：旧码已过期、被消费或被重发覆盖时，跳过邮件。
+	currentEmailCodeScript = `
+if redis.call('get', KEYS[1]) == ARGV[1] and redis.call('pttl', KEYS[1]) > 0 then
+    return 1
 end
 return 0`
 
@@ -95,6 +103,25 @@ func SetEmailCode(prefix string, key string, value string) error {
 	_, err := redisClient.Eval(setEmailCodeScript,
 		[]string{prefix + key, usedCodeKey(prefix, key)}, value, emailCodeTTL())
 	return err
+}
+
+// IsEmailCodeCurrent 检查队列中的码是否仍有效，不消费验证码也不延长 TTL。
+func IsEmailCodeCurrent(ctx context.Context, prefix, key, value string) (bool, error) {
+	if value == "" {
+		return false, nil
+	}
+	if redisClient == nil {
+		return false, errors.New("email code redis not initialized")
+	}
+	matched, err := redisClient.EvalCtx(ctx, currentEmailCodeScript, []string{prefix + key}, value)
+	if err != nil {
+		return false, err
+	}
+	result, ok := matched.(int64)
+	if !ok {
+		return false, fmt.Errorf("unexpected email code check result type %T", matched)
+	}
+	return result == 1, nil
 }
 
 // DelEmailCodeIfMatch removes the code only when it still equals value, so a

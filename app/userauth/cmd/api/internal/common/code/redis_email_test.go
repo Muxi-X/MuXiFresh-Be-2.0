@@ -475,3 +475,42 @@ func TestReserveSendCodeQuotaScriptIsIdempotentForSameToken(t *testing.T) {
 		t.Fatalf("quota should remain exhausted for a new token, got %v", res)
 	}
 }
+
+func TestIsEmailCodeCurrentDoesNotConsumeOrExtendTTL(t *testing.T) {
+	server := withMiniredis(t)
+	ctx := context.Background()
+	const prefix, email = "register", "user@example.com"
+	check := func(value string, want bool) {
+		t.Helper()
+		got, err := IsEmailCodeCurrent(ctx, prefix, email, value)
+		if err != nil || got != want {
+			t.Fatalf("current check got %v, %v, want %v", got, err, want)
+		}
+	}
+	check("first", false)
+	if err := SetEmailCode(prefix, email, "first"); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(time.Minute)
+	before := server.TTL(prefix + email)
+	check("first", true)
+	check("wrong", false)
+	check("", false)
+	if got := server.TTL(prefix + email); got != before {
+		t.Fatalf("TTL changed: %v -> %v", before, got)
+	}
+	if err := SetEmailCode(prefix, email, "new"); err != nil {
+		t.Fatal(err)
+	}
+	check("first", false)
+	check("new", true)
+	if !VerifyEmailCode(prefix, email, "new") {
+		t.Fatal("current check consumed code")
+	}
+	check("new", false)
+	if err := SetEmailCode(prefix, email, "expired"); err != nil {
+		t.Fatal(err)
+	}
+	server.FastForward(time.Duration(EmailCodeExpired) * time.Minute)
+	check("expired", false)
+}

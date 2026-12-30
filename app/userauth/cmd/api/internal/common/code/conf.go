@@ -2,8 +2,8 @@ package code
 
 import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
-	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
 	"github.com/jinzhu/copier"
+	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 // EmailCodeExpired 邮箱验证码过期时间
@@ -31,9 +31,9 @@ const (
 	SendCodeQuotaPrefix = "sendquota:userauth:email:"
 )
 
-func Load(c config.Config, ctx *svc.ServiceContext) {
+func Load(c config.Config, client *redis.Redis) {
 	copier.Copy(&conf, c.CaptchaConf)
-	redisClient = ctx.RedisClient
+	redisClient = client
 	EmailCodeExpired = c.EmailCodeExpired
 	if EmailCodeExpired <= 0 {
 		// 缺失时验证码会永不过期（或不合法），必须 fail fast。

@@ -98,3 +98,25 @@ kafka-consumer-groups.sh --bootstrap-server <旧集群地址> --command-config <
 
 1. 触发一次验证码接口，确认能收到邮件。
 2. 删除配置前，把 `infra` 的 `Kafka` 段与 `user-auth` 的 `KqConf`、`KqConsumerConf` 原值另存一份。回滚到旧镜像时需要这些字段，粘回去比重建更快。
+
+### 进程内投递的排查
+
+发码接口成功只代表验证码已经写入 Redis 且邮件成功入队，不代表 SMTP 或收件箱已经收到。新版本使用结构化日志记录每个独立投递任务的 `job_id`（不是验证码或用户标识）；入队事件带请求上下文，后续 worker 事件按此 ID 关联。日志顺序可能因并发交错。
+
+| 事件 | 关注字段及含义 |
+| --- | --- |
+| `email_delivery_enqueued` / `email_delivery_queue_full` | `queue_depth`、`queue_capacity`：队列水位快照 |
+| `email_delivery_started` | `queue_wait_ms`：入队至 worker 开始处理的时间 |
+| `email_delivery_attempt_failed` | `stage` 区分 Redis 检查和 SMTP，`attempt`、`smtp_ms`、`smtp_status`（无 SMTP 状态码为 0）、`error_type` |
+| `email_delivery_accepted` | `queue_wait_ms`、`smtp_ms`（本次成功尝试）、`elapsed_ms`（含排队、校验、退避和之前尝试）、`attempt` |
+| `email_delivery_dropped` / `email_delivery_exhausted` / `email_delivery_panic` | 任务终止；`reason=code_not_current` 表示验证码已过期、被消费或被重发覆盖，不是 SMTP 故障 |
+
+例如在当前 Docker 部署中定位最近的邮件处理事件：
+
+```sh
+docker logs --since 30m auth 2>&1 | grep email_delivery_
+```
+
+成功事件只表示 SMTP 上游接受 DATA，不代表邮件已经进入收件箱。若队列及 SMTP 耗时均很短而收件仍然延迟，继续检查邮件供应商投递记录和收件服务器信头。新投递日志不记录收件人地址、验证码或可能包含这些信息的 SMTP 响应原文。
+
+worker 在每次发送/重试前通过 Redis 非消费式检查验证码是否仍为当前有效码，不刷新 TTL；Redis 异常按有限重试处理，不盲发。已进入 SMTP 会话的邮件不能被撤回，重发与 SMTP 投递之间仍存在竞争窗口，注册校验始终以 Redis 中当前码为准。

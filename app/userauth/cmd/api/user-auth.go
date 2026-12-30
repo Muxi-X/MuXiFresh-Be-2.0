@@ -46,7 +46,7 @@ func main() {
 	handler.RegisterHandlers(server, ctx)
 
 	//加载captcha redis 和 配置
-	code.Load(c, ctx)
+	code.Load(c, ctx.RedisClient)
 	//加载图床配置
 	tube.Load(c)
 
