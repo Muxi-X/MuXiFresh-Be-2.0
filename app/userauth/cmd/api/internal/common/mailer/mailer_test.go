@@ -342,6 +342,7 @@ func TestNewPanicsBeforeEmailLoad(t *testing.T) {
 func TestQueuedExpiredAndSupersededCodeSkipped(t *testing.T) {
 	server := miniredis.RunT(t)
 	code.Load(config.Config{EmailCodeExpired: 10, CaptchaConf: &config.CaptchaConf{}}, redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	t.Cleanup(code.CloseEmailRedis)
 	started := make(chan struct{})
 	unblock := make(chan struct{})
 	delivered := make(chan string, 4)
@@ -503,5 +504,34 @@ func TestDeliveryLogsCorrelateAttemptsWithoutRecipientOrCode(t *testing.T) {
 	}
 	if accepted["attempt"] != float64(2) || events["email_delivery_attempt_failed"]["smtp_status"] != float64(451) {
 		t.Error("missing SMTP retry status")
+	}
+}
+
+func TestCodeCheckLogsDoNotLeakRedisError(t *testing.T) {
+	stubSleep(t)
+	var output bytes.Buffer
+	previous := logx.Reset()
+	logx.SetWriter(logx.NewWriter(&output))
+	t.Cleanup(func() {
+		logx.Reset()
+		if previous != nil {
+			logx.SetWriter(previous)
+		}
+	})
+	const mailbox, value = "private@example.com", "SECRET123"
+	m := newWithSenderAndChecker(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
+		t.Error("must not send when code validity is unknown")
+		return nil
+	}, func(ctx context.Context, typ, mailbox, value string) (bool, error) {
+		return false, errors.New(mailbox + " " + value)
+	})
+	t.Cleanup(m.Close)
+	m.deliverQueued(queuedMessage{Message: Message{Email: mailbox, Type: "register", RandCode: value}, enqueuedAt: time.Now()})
+	logs := output.String()
+	if strings.Contains(logs, mailbox) || strings.Contains(logs, value) {
+		t.Fatal("code check logs leaked recipient or code")
+	}
+	if !strings.Contains(logs, "code_check") || !strings.Contains(logs, "email_delivery_attempt_failed") {
+		t.Fatal("code check failure was not logged")
 	}
 }

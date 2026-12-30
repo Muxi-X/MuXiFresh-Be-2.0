@@ -21,7 +21,11 @@ func withMiniredis(t *testing.T) *miniredis.Miniredis {
 	previousEmailClient := emailRedisClient
 	previousExpired := EmailCodeExpired
 	redisClient = redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"})
-	emailRedisClient = newPrivateEmailRedis(redisClient, false)
+	privateClient, err := newPrivateEmailRedis(redisClient, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emailRedisClient = privateClient
 	// 生产由 code.Load 从配置注入，测试里显式设置以模拟真实 TTL。
 	EmailCodeExpired = 10
 	t.Cleanup(func() {

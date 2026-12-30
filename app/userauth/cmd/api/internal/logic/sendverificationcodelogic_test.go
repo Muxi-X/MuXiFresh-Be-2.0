@@ -38,6 +38,7 @@ func newSendVerificationCodeLogicWithEnforce(t *testing.T, queue *mailer.Mailer,
 	}
 	// code.Load 注入的是包级 Redis 客户端，同一进程内后续用例会复用最新值。
 	code.Load(cfg, svcCtx.RedisClient)
+	t.Cleanup(func() { queue.Close(); code.CloseEmailRedis() })
 
 	prevVerify := verifyCaptcha
 	verifyCaptcha = func(id, answer string) (bool, error) { return true, nil }
