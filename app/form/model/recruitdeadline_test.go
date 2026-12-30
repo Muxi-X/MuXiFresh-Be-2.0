@@ -41,8 +41,11 @@ func TestDefaultDeadlineForCycle(t *testing.T) {
 		t.Fatalf("autumn default = %v, want %v", got, want)
 	}
 
-	if _, ok := DefaultDeadlineForCycle("2027spring"); ok {
-		t.Fatal("spring cycle must have no default deadline")
+	if d, ok := DefaultDeadlineForCycle("2027spring"); !ok || FormatDeadline(d) != "2027-04-30 23:59:59" {
+		t.Fatalf("unexpected 2027 spring deadline %v %v", d, ok)
+	}
+	if _, ok := DefaultDeadlineForCycle("2028spring"); ok {
+		t.Fatal("ordinary spring cycle must have no default deadline")
 	}
 	if _, ok := DefaultDeadlineForCycle("bad"); ok {
 		t.Fatal("invalid cycle must have no default deadline")

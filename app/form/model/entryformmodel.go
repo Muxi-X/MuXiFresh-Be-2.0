@@ -30,7 +30,7 @@ type (
 		FindOneByUserId(ctx context.Context, userId string) (*EntryForm, error)
 		// FindByUserIdAndCycle 返回指定用户在指定届次的报名表；无则 ErrNotFound。
 		FindByUserIdAndCycle(ctx context.Context, userId, cycle string) (*EntryForm, error)
-		FindByGroup(ctx context.Context, group, grade string, startDate time.Time, endDate time.Time) ([]*EntryForm, error)
+		FindByGroup(ctx context.Context, group, grade string, startDate time.Time, endDate time.Time, cycles []string) ([]*EntryForm, error)
 		// SetInterviewComment 以乐观锁方式只更新面评字段、最后修改人/时间与版本号，不触碰报名表其它字段；
 		// 空串可清空面评。仅当当前版本等于 expectedRev 时才写入。
 		// at 为本次写入时间（由调用方提供，保证与审计日志同一时刻）；
@@ -128,13 +128,16 @@ func (m *customEntryFormModel) FindByUserIdAndCycle(ctx context.Context, userId,
 }
 
 // FindByGroup 按时间窗口与可选条件查询报名表。
-func (m *customEntryFormModel) FindByGroup(ctx context.Context, group, grade string, startDate time.Time, endDate time.Time) ([]*EntryForm, error) {
+func (m *customEntryFormModel) FindByGroup(ctx context.Context, group, grade string, startDate time.Time, endDate time.Time, cycles []string) ([]*EntryForm, error) {
 	var entryForms []*EntryForm
 	filter := bson.D{}
 	//必选
-	filter = append(filter, bson.E{Key: "createAt", Value: bson.M{
-		"$gte": startDate, // 大于等于起始时间
-		"$lte": endDate,   // 小于等于结束时间
+	// Explicit cycles take precedence; date matching only applies to legacy
+	// documents without a cycle. This preserves already-classified forms if
+	// an opening boundary changes.
+	filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+		bson.M{"cycle": bson.M{"$in": cycles}},
+		bson.M{"cycle": bson.M{"$in": bson.A{"", nil}}, "createAt": bson.M{"$gte": startDate, "$lte": endDate}},
 	}})
 	//可选项
 	if grade != "" {

@@ -27,7 +27,7 @@ func NewGetRecruitDeadlineLogic(ctx context.Context, svcCtx *svc.ServiceContext)
 }
 
 // GetRecruitDeadline 返回指定届次的报名截止时间；cycle 为空时取当前届次。
-// 未配置时：秋招回退到默认值（当年 10-06 23:59，rev=0），春招返回空串（放行）。
+// 未配置时：秋招回退到默认值（当年 10-06 23:59，rev=0），2027 春招有临时默认值，其他春招返回空串（放行）。
 func (l *GetRecruitDeadlineLogic) GetRecruitDeadline(req *types.GetRecruitDeadlineReq) (resp *types.GetRecruitDeadlineResp, err error) {
 	cycle := req.Cycle
 	if cycle == "" {

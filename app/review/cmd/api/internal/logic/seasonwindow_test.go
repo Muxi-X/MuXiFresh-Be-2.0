@@ -27,14 +27,14 @@ func TestSeasonWindow_AutumnStartsJuly(t *testing.T) {
 	}
 }
 
-// 全年窗口覆盖 1/1–12/31
+// 招生年覆盖该年春招及秋招；2026 年于提前开展的 2027 春招前结束。
 func TestSeasonWindow_FullYear(t *testing.T) {
 	start, end := seasonWindow(2026, "")
 	if start.Month() != time.January || start.Day() != 1 {
 		t.Fatalf("full-year start should be Jan 1, got %v", start)
 	}
-	if end.Month() != time.December || end.Day() != 31 {
-		t.Fatalf("full-year end should be Dec 31, got %v", end)
+	if !end.Equal(time.Date(2026, time.December, 30, 12, 30, 0, 0, time.UTC).Add(-time.Nanosecond)) {
+		t.Fatalf("2026 recruitment year must end before early spring, got %v", end)
 	}
 }
 

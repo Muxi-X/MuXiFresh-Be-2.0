@@ -62,10 +62,10 @@ func TestFindByGroupFilter(t *testing.T) {
 	c := &formCollection{}
 	m := &customEntryFormModel{newDefaultEntryFormModel(&mon.Model{Collection: c})}
 	start, end := time.Now(), time.Now().Add(time.Hour)
-	if _, err := m.FindByGroup(context.Background(), "Backend", "大一", start, end); err != nil {
+	if _, err := m.FindByGroup(context.Background(), "Backend", "大一", start, end, []string{"2027spring"}); err != nil {
 		t.Fatal(err)
 	}
-	want := bson.M{"createAt": bson.M{"$gte": start, "$lte": end}, "group": "Backend", "grade": "大一"}
+	want := bson.M{"$or": bson.A{bson.M{"cycle": bson.M{"$in": []string{"2027spring"}}}, bson.M{"cycle": bson.M{"$in": bson.A{"", nil}}, "createAt": bson.M{"$gte": start, "$lte": end}}}, "group": "Backend", "grade": "大一"}
 	if !reflect.DeepEqual(c.filter.(bson.D).Map(), want) {
 		t.Fatalf("filter=%v", c.filter)
 	}
