@@ -17,24 +17,35 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/deploy.yaml'
+      - 'deploy/script/backend_release.py'
+
+  pull_request:
+    paths:
+      - '.github/workflows/deploy.yaml'
+      - 'deploy/script/backend_release.py'
+      - 'deploy/script/test_backend_release.py'
 
 permissions:
   contents: read
 
-# Only the latest waiting main-branch revision is relevant for deployment. The
-# active revision is never cancelled, and every service selected within it is
-# deployed by the serial matrix below.
+# Serialize production revisions, keeping only the newest waiting main push.
+# The release planner reconciles skipped/partially deployed runs.
+# PR validation uses a separate group and never receives production credentials.
 concurrency:
-  group: muxifresh-prod-deploy
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'push' && 'muxifresh-prod-deploy' || format('muxifresh-deploy-validation-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   changes:
     if: github.repository == 'Muxi-X/MuXiFresh-Be-2.0'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       services: ${{ steps.services.outputs.services }}
-      version: ${{ steps.version.outputs.id }}
+      version: ${{ steps.services.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -42,67 +53,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select services
+      - name: Select services against the last successful deployment
         id: services
         env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ github.event_name == 'push' && 'plan' || 'validation' }}
+        run: python3 deploy/script/backend_release.py "$MODE"
 
-          all_services=(
-            form
-            gateway
-            intro
-            review
-            schedule
-            task
-            user
-            userauth
-          )
-
-          if [[ "$BEFORE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            changed_files="$(git ls-tree -r --name-only "$GITHUB_SHA")"
-          else
-            changed_files="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA")"
-          fi
-
-          deploy_all=false
-          while IFS= read -r file; do
-            case "$file" in
-              common/*|go.mod|go.sum|.github/workflows/deploy.yaml)
-                deploy_all=true
-                ;;
-            esac
-          done <<< "$changed_files"
-
-          selected_services=()
-          for service in "${all_services[@]}"; do
-            if [[ "$deploy_all" == true ]] || grep -q "^app/${service}/" <<< "$changed_files"; then
-              selected_services+=("$service")
-            fi
-          done
-
-          if ((${#selected_services[@]} == 0)); then
-            services_json='[]'
-          else
-            services_json="$(printf '%s\n' "${selected_services[@]}" | jq -R . | jq -sc .)"
-          fi
-          echo "services=$services_json" >> "$GITHUB_OUTPUT"
-
-      - name: Get commit id
-        id: version
-        run: echo "id=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-  build:
+  compile:
     if: needs.changes.outputs.services != '[]'
     needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      # 跨国推送镜像共享出口带宽，全量并发会互相争抢导致断连/超时。
-      # 限制同时构建的服务数，保证单个推送独享带宽。
-      max-parallel: 2
+      # Compilation and compression use independent runners, not the ACR link.
+      max-parallel: 4
       matrix:
         service: ${{ fromJSON(needs.changes.outputs.services) }}
     steps:
@@ -208,10 +174,70 @@ jobs:
           echo "Compressing binaries with UPX..."
           find "app/${SERVICE}" -type f -executable -not -name "*.sh" -exec upx -5 {} + 2>/dev/null || true
 
+      - name: Archive image build context
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          # tar preserves executable bits (the artifact service does not).
+          tar -cf "${RUNNER_TEMP}/backend-${SERVICE}.tar" -C "app/${SERVICE}" .
+
+      - name: Upload compiled context
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-${{ matrix.service }}-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-${{ matrix.service }}.tar
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: needs.changes.outputs.services != '[]'
+    needs:
+      - changes
+      - compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # A separate limit applies only to packaging/uploading images.
+      # Retain the proven ACR concurrency and retry policy.
+      max-parallel: 2
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - name: Download compiled context
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-${{ matrix.service }}-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-artifact
+
+      - name: Build image
+        env:
+          SERVICE: ${{ matrix.service }}
+          VERSION: ${{ needs.changes.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/backend-context"
+          tar -xf "${RUNNER_TEMP}/backend-artifact/backend-${SERVICE}.tar" -C "${RUNNER_TEMP}/backend-context"
+          docker build -t "muxifresh-${SERVICE}:${VERSION}" "${RUNNER_TEMP}/backend-context"
+
+      - name: Tune network for ACR
+        if: github.event_name == 'push'
+        run: |
+          # Best effort: not every hosted runner kernel supports these options.
+          sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 || true
+          sudo sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1 || true
+          sudo modprobe tcp_bbr 2>/dev/null || true
+          sudo sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 || true
+          sudo sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
+
       # docker/login-action 内部只执行一次 docker login，登录会 ping
       # <registry>/v2/，跨国网络抖动时连接被 reset 会直接判整个 job 失败。
       # 改为自行重试，避免因瞬时断连浪费整个 job。
       - name: Log in to Aliyun Docker Registry
+        if: github.event_name == 'push'
         env:
           REGISTRY: ${{ secrets.ALIYUN_REGISTRY }}
           REGISTRY_USER: ${{ secrets.ALIYUN_USERNAME }}
@@ -240,28 +266,16 @@ jobs:
             exit 1
           fi
 
-      - name: Build and Push with Retry
+      - name: Push image with retry
+        if: github.event_name == 'push'
         env:
           TAG: ${{ secrets.ALIYUN_REGISTRY }}/${{ secrets.ALIYUN_NAMESPACE }}/muxifresh-${{ matrix.service }}:${{ needs.changes.outputs.version }}
-          CONTEXT: ./app/${{ matrix.service }}
-          DOCKERFILE: ./app/${{ matrix.service }}/Dockerfile
+          SERVICE: ${{ matrix.service }}
+          VERSION: ${{ needs.changes.outputs.version }}
         run: |
           set -euo pipefail
-
-          # 禁用 IPv6，避免跨国路由解析异常
-          sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 || true
-          sudo sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1 || true
-
-          # 启用 BBR，改善高延迟/丢包链路下的 TCP 吞吐
-          sudo modprobe tcp_bbr 2>/dev/null || true
-          sudo sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 || true
-          sudo sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
-
-          # 1. 使用宿主机原生 Docker 构建镜像
-          echo "Building image $TAG..."
-          docker build -t "$TAG" -f "$DOCKERFILE" "$CONTEXT"
-
-          # 2. 针对跨国网络波动增加最多 5 次重试机制
+          docker tag "muxifresh-${SERVICE}:${VERSION}" "$TAG"
+          # 针对跨国网络波动增加最多 5 次重试机制
           echo "Pushing image $TAG to Aliyun..."
           success=false
           for i in {1..5}; do
@@ -282,18 +296,29 @@ jobs:
           fi
 
   deploy:
-    if: needs.changes.outputs.services != '[]'
+    if: github.event_name == 'push' && needs.changes.outputs.services != '[]'
     needs:
       - changes
-      - build
+      - publish
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    # Preserve the former per-service timeout budget in the serial job.
+    timeout-minutes: 125
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Rerun failed jobs may reuse an earlier successful changes job.
+      # Recheck history immediately before doing anything to production.
+      - name: Refuse stale deployment or rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/script/backend_release.py guard
+
       - name: Set up SSH key
         env:
           PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
@@ -310,19 +335,35 @@ jobs:
           printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
-      - name: Deploy ${{ matrix.service }}
+      - name: Deploy selected services serially
         env:
           PROD_SERVER: ${{ secrets.PROD_SERVER }}
           PROD_SERVER_USER: ${{ secrets.PROD_SERVER_USER }}
-          SERVICE: ${{ matrix.service }}
+          SERVICES_JSON: ${{ needs.changes.outputs.services }}
           VERSION: ${{ needs.changes.outputs.version }}
         run: |
           set -euo pipefail
-          ssh -F /dev/null -i ~/.ssh/deploy_key \
-            -o BatchMode=yes \
-            -o ConnectTimeout=15 \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile=~/.ssh/known_hosts \
-            "$PROD_SERVER_USER@$PROD_SERVER" \
-            "sudo -n /usr/local/sbin/fresh-deploy-backend $SERVICE $VERSION"
+          [[ "$VERSION" =~ ^[0-9a-f]{7}$ ]] || exit 1
+          jq -e 'type == "array" and length > 0 and all(.[]; IN("form","gateway","intro","review","schedule","task","user","userauth"))' <<< "$SERVICES_JSON" >/dev/null
+          mapfile -t services < <(jq -r '.[]' <<< "$SERVICES_JSON")
+          failed=()
+          for service in "${services[@]}"; do
+            echo "::group::Deploy $service"
+            if timeout 15m ssh -F /dev/null -i ~/.ssh/deploy_key \
+              -o BatchMode=yes \
+              -o ConnectTimeout=15 \
+              -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile=~/.ssh/known_hosts \
+              "$PROD_SERVER_USER@$PROD_SERVER" \
+              "sudo -n /usr/local/sbin/fresh-deploy-backend $service $VERSION"; then
+              echo "Deployed $service"
+            else
+              failed+=("$service")
+            fi
+            echo "::endgroup::"
+          done
+          if ((${#failed[@]})); then
+            echo "::error::Deployment failed for: ${failed[*]}"
+            exit 1
+          fi
