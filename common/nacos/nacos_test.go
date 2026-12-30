@@ -2,8 +2,6 @@ package nacos
 
 import (
 	"testing"
-
-	"sigs.k8s.io/yaml"
 )
 
 func TestServiceUsesConfiguredGroup(t *testing.T) {
@@ -60,7 +58,7 @@ func TestNacosContentUsesYAML(t *testing.T) {
 	}
 
 	content := []byte("MongoDB:\n  URL: mongodb://mongodb:27017\n  DB: muxi_fresh\n")
-	if err := yaml.Unmarshal(content, &target); err != nil {
+	if err := unmarshalConfig(string(content), &target); err != nil {
 		t.Fatalf("load YAML: %v", err)
 	}
 
@@ -88,7 +86,7 @@ func TestYAMLAllowsServiceOwnedEtcdKeyWithoutSharedConnection(t *testing.T) {
 	}
 
 	content := []byte("UserConf:\n  Etcd:\n    Key: user.rpc\n")
-	if err := yaml.Unmarshal(content, &target); err != nil {
+	if err := unmarshalConfig(string(content), &target); err != nil {
 		t.Fatalf("load partial service YAML: %v", err)
 	}
 
@@ -97,5 +95,26 @@ func TestYAMLAllowsServiceOwnedEtcdKeyWithoutSharedConnection(t *testing.T) {
 	}
 	if len(target.UserConf.Etcd.Hosts) != 0 {
 		t.Fatalf("service YAML unexpectedly populated Etcd hosts: %v", target.UserConf.Etcd.Hosts)
+	}
+}
+
+func TestUnmarshalConfigRejectsEmptyOrInvalidDocuments(t *testing.T) {
+	for _, content := range []string{"", "  \n", "# comment only", "null", "{}", "[]", "value", "broken: ["} {
+		t.Run(content, func(t *testing.T) {
+			var target struct{ Name string }
+			if err := unmarshalConfig(content, &target); err == nil {
+				t.Fatal("expected invalid configuration to fail")
+			}
+		})
+	}
+}
+
+func TestUnmarshalConfigPreservesExistingFields(t *testing.T) {
+	target := struct{ Name, Other string }{Other: "existing"}
+	if err := unmarshalConfig("Name: service", &target); err != nil {
+		t.Fatal(err)
+	}
+	if target.Name != "service" || target.Other != "existing" {
+		t.Fatalf("unexpected config: %+v", target)
 	}
 }

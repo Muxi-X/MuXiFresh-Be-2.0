@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nacos-group/nacos-sdk-go/clients"
-	"github.com/nacos-group/nacos-sdk-go/clients/config_client"
-	"github.com/nacos-group/nacos-sdk-go/common/constant"
-	"github.com/nacos-group/nacos-sdk-go/vo"
+	"github.com/nacos-group/nacos-sdk-go/v2/clients"
+	"github.com/nacos-group/nacos-sdk-go/v2/clients/config_client"
+	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
+	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	"sigs.k8s.io/yaml"
 )
 
@@ -55,6 +55,8 @@ func Load(options ...LoadOption) error {
 		return err
 	}
 
+	defer client.CloseClient()
+
 	for _, opt := range options {
 		if opt.Group == "" {
 			return fmt.Errorf("nacos group must not be empty")
@@ -74,12 +76,25 @@ func Load(options ...LoadOption) error {
 			return fmt.Errorf("load %s failed: %w", opt.DataId, err)
 		}
 
-		if err := yaml.Unmarshal([]byte(content), opt.Target); err != nil {
+		if err := unmarshalConfig(content, opt.Target); err != nil {
 			return fmt.Errorf("unmarshal YAML %s failed: %w", opt.DataId, err)
 		}
 	}
 
 	return nil
+}
+
+// Configuration documents must be non-empty YAML mappings. A missing or
+// null document must not silently initialize a service with zero values.
+func unmarshalConfig(content string, target any) error {
+	var fields map[string]any
+	if err := yaml.Unmarshal([]byte(content), &fields); err != nil {
+		return fmt.Errorf("expected YAML mapping: %w", err)
+	}
+	if len(fields) == 0 {
+		return fmt.Errorf("configuration is empty")
+	}
+	return yaml.Unmarshal([]byte(content), target)
 }
 
 // LoadService loads the service-owned configuration followed by the shared
@@ -121,11 +136,12 @@ func newNacosClient() (config_client.IConfigClient, error) {
 	}
 
 	clientConfig := constant.ClientConfig{
-		NamespaceId: os.Getenv("NACOS_NAMESPACE"), //muxi_fresh
-		Username:    os.Getenv("NACOS_USERNAME"),
-		Password:    os.Getenv("NACOS_PASSWORD"),
-		TimeoutMs:   5000,
-		LogLevel:    "warn",
+		NamespaceId:        os.Getenv("NACOS_NAMESPACE"), //muxi_fresh
+		Username:           os.Getenv("NACOS_USERNAME"),
+		Password:           os.Getenv("NACOS_PASSWORD"),
+		TimeoutMs:          5000,
+		LogLevel:           "warn",
+		DisableUseSnapShot: true, // Do not fall back to a stale snapshot on remote errors.
 	}
 
 	return clients.NewConfigClient(
