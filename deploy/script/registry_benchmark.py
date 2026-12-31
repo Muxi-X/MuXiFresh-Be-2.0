@@ -9,6 +9,7 @@ import os
 import random
 import re
 import subprocess
+import sys
 import tarfile
 import time
 import urllib.request
@@ -25,6 +26,23 @@ def docker(*args, data=None, check=True):
     if check and result.returncode:
         raise RuntimeError(f"local docker {args[0]} failed")
     return result.stdout.decode(errors="replace").strip(), result.returncode
+
+
+def cleanup_local(commands, *, run=None):
+    """Attempt every exact fixture cleanup even after a local CLI error/timeout."""
+    failures = []
+    for command in commands:
+        try:
+            (run or docker)(*command, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failures.append(f"{command[0]} {command[-1]}: {type(exc).__name__}")
+    if failures:
+        message = "local fixture cleanup incomplete: " + "; ".join(failures)
+        if sys.exc_info()[0] is not None:
+            # Preserve the original test/benchmark failure as the primary error.
+            print(message, file=sys.stderr)
+        else:
+            raise RuntimeError(message)
 
 
 def synthetic_tar(size, seed):
@@ -48,12 +66,14 @@ def benchmark(size_mib, image_count):
     # Require an already-present registry image; no external pull.
     docker("image", "inspect", "registry:2")
     name = "fresh111-bench-" + uuid.uuid4().hex[:12]
-    container = docker("run", "--pull", "never", "--rm", "-d", "--name", name,
-                       "-p", "127.0.0.1::5000", "registry:2")[0]
     refs = set()
     digests = set()
     try:
-        binding = docker("port", container, "5000/tcp")[0]
+        # Use our unique name for cleanup even if Docker run times out after
+        # the daemon has already created the container.
+        docker("run", "--pull", "never", "--rm", "-d", "--name", name,
+               "-p", "127.0.0.1::5000", "registry:2")
+        binding = docker("port", name, "5000/tcp")[0]
         if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", binding):
             raise RuntimeError("unexpected local registry binding")
         for _ in range(30):
@@ -101,9 +121,8 @@ def benchmark(size_mib, image_count):
         return trials
     finally:
         # Only exact unique benchmark references and its own container are removed.
-        for ref in sorted(refs | digests):
-            docker("image", "rm", ref, check=False)
-        docker("rm", "-f", container, check=False)
+        cleanup_local([*(("image", "rm", ref) for ref in sorted(refs | digests)),
+                       ("rm", "-f", name)])
 
 
 def main():

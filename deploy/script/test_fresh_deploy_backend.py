@@ -87,10 +87,14 @@ class FakeDocker:
             finally:
                 with self.lock:
                     self.active_pulls -= 1
-        if command[:3] == ("compose", "config", "--images"):
+        if command[:4] == ("compose", "config", "--format", "json"):
             service = next(s for s, (compose, _) in backend.MAPPING.items() if compose == command[-1])
             key = backend.MAPPING[service][1]
-            return self.ref(service, override[key])
+            return json.dumps({"services": {
+                "unrelated": {"image": "dependency:old"},
+                command[-1]: {"image": self.ref(service, override[key]),
+                              "environment": {"SECRET": "do-not-record"}},
+            }})
         if command[:3] == ("compose", "ps", "-aq"):
             service = next(s for s, (compose, _) in backend.MAPPING.items() if compose == command[-1])
             return self.containers.get(service, {}).get("id", "")
@@ -237,6 +241,26 @@ class DeployTests(unittest.TestCase):
         self.docker.failed_up.clear()
         self.deploy(("form", "gateway", "intro"))  # Same run and SHA retry allowed.
         self.assertEqual(self.docker.env_version("gateway"), SHA[:7])
+
+    def test_closed_event_pipe_never_interrupts_rollback(self):
+        # Restore the original emit function (setUp mocks it for other tests).
+        patch.stopall()
+        self.docker.failed_up.add(("form", SHA[:7]))
+        prior = self.docker.containers["form"]["image"]
+        with patch("fresh_deploy_backend.os.write", side_effect=BrokenPipeError):
+            with self.assertRaisesRegex(backend.DeployError, "synthetic recreate error"):
+                self.deploy(("form",))
+        self.assertEqual(self.docker.containers["form"]["image"], prior)
+        self.assertEqual(self.docker.env_version("form"), "old")
+        self.assertFalse((self.directory / ".fresh-backend-journal.json").exists())
+
+    def test_resolve_rejects_invalid_model_without_leaking_raw_output(self):
+        deployment = backend.Deployment(self.directory, self.docker)
+        for response in ('secret-invalid-json', '{"services": {"form": null}}',
+                         '{"services": {"form": {"image": 1}}}'):
+            with self.subTest(response=response), patch.object(self.docker, "run", return_value=response):
+                with self.assertRaisesRegex(backend.DeployError, "^invalid compose service image model$|^expected exactly one versioned service image$"):
+                    deployment.resolve("form", "old")
 
     def test_recreate_correct_image_but_unhealthy_rolls_back(self):
         self.docker.bad_health.add(("form", SHA[:7]))

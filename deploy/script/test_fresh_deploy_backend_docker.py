@@ -13,7 +13,33 @@ import urllib.request
 import uuid
 
 import fresh_deploy_backend as backend
-from registry_benchmark import docker
+from registry_benchmark import cleanup_local, docker
+
+
+class LocalCleanupTests(unittest.TestCase):
+    def test_timeout_does_not_abort_remaining_cleanup(self):
+        commands = [("compose", "down"), ("image", "rm", "fixture"), ("rm", "-f", "fixture-registry")]
+        calls = []
+
+        def fake(*args, check):
+            self.assertFalse(check)
+            calls.append(args)
+            if len(calls) <= 2:
+                raise subprocess.TimeoutExpired(args, 1)
+
+        with self.assertRaisesRegex(RuntimeError, "local fixture cleanup incomplete"):
+            cleanup_local(commands, run=fake)
+        self.assertEqual(calls, commands)
+
+    def test_cleanup_timeout_does_not_mask_primary_failure(self):
+        def fake(*args, check):
+            raise subprocess.TimeoutExpired(args, 1)
+
+        with self.assertRaisesRegex(ValueError, "primary failure"):
+            try:
+                raise ValueError("primary failure")
+            finally:
+                cleanup_local([("rm", "-f", "fixture-registry")], run=fake)
 
 
 @unittest.skipUnless(os.environ.get("FRESH_BACKEND_TEST_DOCKER") == "1",
@@ -41,13 +67,13 @@ class RealDockerTests(unittest.TestCase):
                 archive.addfile(item, io.BytesIO(blob))
             rootfs = stream.getvalue()
 
-            registry = docker("run", "--pull", "never", "--rm", "-d", "--name", name,
-                              "-p", "127.0.0.1::5000", "registry:2")[0]
             refs = {f"{name}-rollback/{service}:previous" for service in ("form", "userauth")}
             compose_args = ("compose", "--project-directory", str(directory),
                             "-f", str(directory / "compose.yaml"))
             try:
-                binding = docker("port", registry, "5000/tcp")[0]
+                docker("run", "--pull", "never", "--rm", "-d", "--name", name,
+                       "-p", "127.0.0.1::5000", "registry:2")
+                binding = docker("port", name, "5000/tcp")[0]
                 self.assertRegex(binding, r"^127\.0\.0\.1:[0-9]+$")
                 for _ in range(30):
                     try:
@@ -60,7 +86,7 @@ class RealDockerTests(unittest.TestCase):
                 repository = f"{binding}/{name}"
                 (directory / "compose.yaml").write_text(
                     f"name: {name}\nservices:\n"
-                    f"  form:\n    image: {repository}/form:${{FORM}}\n"
+                    f"  form:\n    image: {repository}/form:${{FORM}}\n    depends_on: [auth]\n"
                     f"  auth:\n    image: {repository}/auth:${{USERAUTH}}\n"
                 )
                 env = directory / ".env"
@@ -131,10 +157,9 @@ class RealDockerTests(unittest.TestCase):
                 self.assertEqual(docker("image", "inspect", f"{repository}/form:{'c' * 7}", check=False)[1], 0)
                 self.assertEqual(backend.load_state(deployment.retention_path, {})["pending"], [])
             finally:
-                docker(*compose_args, "down", "--remove-orphans", check=False)
-                for ref in sorted(refs):
-                    docker("image", "rm", ref, check=False)
-                docker("rm", "-f", registry, check=False)
+                cleanup_local([(*compose_args, "down", "--remove-orphans"),
+                               *(("image", "rm", ref) for ref in sorted(refs)),
+                               ("rm", "-f", name)])
 
 
 if __name__ == "__main__":

@@ -87,8 +87,14 @@ INTERRUPTS = InterruptGate()
 
 def emit(**fields):
     """Controlled JSON only: never print .env, registry credentials, or command output."""
+    # Telemetry is best-effort: a closed SSH/logging pipe must not interrupt
+    # a recreate, rollback, or journal recovery. Avoid buffering on stdout.
     with OUT_LOCK:
-        print("FRESH_BACKEND_EVENT " + json.dumps(fields, separators=(",", ":")), flush=True)
+        try:
+            line = "FRESH_BACKEND_EVENT " + json.dumps(fields, separators=(",", ":")) + "\n"
+            os.write(sys.stdout.fileno(), line.encode())
+        except OSError:
+            pass
 
 
 @contextmanager
@@ -398,10 +404,17 @@ class Deployment:
 
     def resolve(self, service, version):
         compose, key = MAPPING[service]
-        refs = self.compose("config", "--images", compose, override={key: version}).splitlines()
-        if len(refs) != 1 or not REF.fullmatch(refs[0]) or not refs[0].endswith(":" + version):
+        # Compose includes transitive depends_on services even with a service
+        # selector. The full model may contain secret values: inspect it only
+        # in memory, and never expose its raw output or parsing exceptions.
+        try:
+            model = json.loads(self.compose("config", "--format", "json", compose, override={key: version}))
+            ref = model["services"][compose]["image"]
+        except (ValueError, KeyError, TypeError):
+            raise DeployError("invalid compose service image model") from None
+        if not isinstance(ref, str) or not REF.fullmatch(ref) or not ref.endswith(":" + version):
             raise DeployError("expected exactly one versioned service image")
-        return refs[0]
+        return ref
 
     def image_id(self, ref):
         result = self.docker.run("image", "inspect", "--format", "{{.Id}}", ref)

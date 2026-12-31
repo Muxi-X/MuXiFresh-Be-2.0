@@ -244,8 +244,14 @@ verified.
    flock -x /root/fresh-dp/.fresh-deploy.lock bash -ce '
      test ! -e /root/fresh-dp/.env.backend-bak
      test ! -e /root/fresh-dp/.fresh-backend-journal.json
-     install -o root -g root -m 0755 /usr/local/sbin/fresh-deploy-backend \
-       /root/fresh-deploy-backend.pre-batch
+     # Preserve the original rollback script across repeated installations.
+     if [ ! -e /root/fresh-deploy-backend.pre-batch ] && [ ! -L /root/fresh-deploy-backend.pre-batch ]; then
+       install -o root -g root -m 0755 /usr/local/sbin/fresh-deploy-backend \
+         /root/fresh-deploy-backend.pre-batch
+     fi
+     test -f /root/fresh-deploy-backend.pre-batch
+     test ! -L /root/fresh-deploy-backend.pre-batch
+     test "$(stat -c "%U:%G %a" /root/fresh-deploy-backend.pre-batch)" = "root:root 755"
      install -o root -g root -m 0755 /root/reviewed/fresh_deploy_backend.py \
        /usr/local/sbin/.fresh-deploy-backend.next
      mv -f /usr/local/sbin/.fresh-deploy-backend.next /usr/local/sbin/fresh-deploy-backend
