@@ -34,6 +34,15 @@ def selected_services(value):
     return tuple(value)
 
 
+def parse_timestamp(value):
+    """Normalize Actions' fractional precision for Python 3.10's ISO parser."""
+    whole, separator, fraction = value[:-1].partition(".")
+    if separator:
+        # datetime has microsecond precision; preserve line order separately.
+        whole += "." + fraction[:6].ljust(6, "0")
+    return datetime.fromisoformat(whole + "+00:00")
+
+
 def seconds(start, end):
     if start is None or end is None or end < start:
         return None
@@ -153,7 +162,7 @@ def analyze(lines, expected=None):
         if not matched:
             continue
         try:
-            timestamp = datetime.fromisoformat(matched["time"].replace("Z", "+00:00"))
+            timestamp = parse_timestamp(matched["time"])
         except ValueError:
             continue
         message = ANSI_CSI.sub("", matched["message"]).strip()

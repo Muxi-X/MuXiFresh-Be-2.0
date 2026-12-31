@@ -1,11 +1,13 @@
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from backend_release import SERVICES
-from cd_timings import analyze, markdown, selected_services, simulate_pull_workers
+from cd_timings import analyze, markdown, parse_timestamp, selected_services, simulate_pull_workers
 
 
 def line(second, message, prefix=""):
@@ -60,6 +62,29 @@ class TimingTests(unittest.TestCase):
         models = report["pull_model"]["worker_models"]
         self.assertEqual([m["simulated_makespan_seconds"] for m in models], [6, 4, 4])
         self.assertEqual([m["simulated_saving_seconds"] for m in models], [0, 2, 2])
+
+    def test_actions_timestamp_precision_on_strict_iso_parser(self):
+        # Python 3.10 fromisoformat accepts only 3/6 fractional digits. A
+        # strict stand-in makes this regression reproducible on newer CI.
+        def strict_fromisoformat(value):
+            if "." in value and len(value.split(".")[1].split("+")[0]) not in (3, 6):
+                raise ValueError("unsupported fractional precision")
+            return datetime.fromisoformat(value)
+
+        with patch("cd_timings.datetime") as parser:
+            parser.fromisoformat.side_effect = strict_fromisoformat
+            for fraction, microsecond in (
+                ("", 0), (".1", 100000), (".123", 123000), (".123456", 123456),
+                (".1234567", 123456), (".999999999", 999999),
+            ):
+                with self.subTest(fraction=fraction):
+                    self.assertEqual(
+                        parse_timestamp(f"2026-12-30T13:12:00{fraction}Z"),
+                        datetime(2026, 12, 30, 13, 12, tzinfo=timezone.utc, microsecond=microsecond),
+                    )
+            report = analyze([plan(["form"]), *group("form")])
+            self.assertTrue(report["timing_complete"])
+            self.assertEqual(report["services"][0]["pull_seconds"], 2)
 
     def test_full_scope_is_planned_coverage_not_observed_count(self):
         # A full run interrupted after one service cannot be called incremental.

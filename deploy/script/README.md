@@ -27,7 +27,7 @@ ACR latency is still variable.
 
 Measure existing post-#108 **serial** deploy jobs without logging into the
 production host or changing the restricted SSH command. The stdlib-only
-parser consumes one job's timestamped Actions log (not a whole run of
+Python 3.10+ parser consumes one job's timestamped Actions log (not a whole run of
 interleaved jobs). For example, from the repository root:
 
 ```bash
@@ -50,7 +50,8 @@ The parser recognizes the runner's `SERVICES_JSON` plan and per-service
 Compose `Pulling/Pulled` and `Recreate/Recreated` markers (the
 `userauth` deployment uses Compose's `auth` service). It discards all
 unrecognized log contents, including environment variables and image
-references, from the report. Use an authenticated, read-only log retrieval
+references, from the report. Fractional timestamps are normalized to
+microseconds for consistent Python 3.10+ parsing. Use an authenticated, read-only log retrieval
 and avoid saving or sharing the raw Actions logs.
 
 Interpretation:
