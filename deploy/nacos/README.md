@@ -1,6 +1,8 @@
 # Nacos YAML 配置约定
 
-Nacos 中的配置内容统一使用 YAML，不再接受 JSON。所有运行配置自托管在云端 Nacos，仓库内不保存配置模板或运行配置。
+Nacos 中的配置内容统一使用 YAML。所有运行配置自托管在云端 Nacos，仓库内不保存可直接部署的配置模板或运行配置。
+
+各服务及 go-zero 字段的现行配置契约、零值/默认值差异和合成示例见 [CONFIG_CONTRACT.md](CONFIG_CONTRACT.md)。
 
 配置分为两类：
 
@@ -35,7 +37,7 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 
 配置中的密码、JWT 密钥、域名、MongoDB 地址等均按环境填入实际值，直接维护在云端 Nacos。所有验证 JWT 的服务应使用与 `user-auth` 相同的 `JwtAuth.AccessSecret`。
 
-`gateway` 的中间件开关由代码收口：`Middlewares.Timeout` / `Middlewares.Gunzip` 固定为 `false`（透明反向代理要求响应体不被整包缓冲、请求体不被解压改写，即使 Nacos 写入 `true` 也会被覆盖）；`Middlewares.MaxBytes` 随 `MaxBytes` 是否为正自动开关。因此就中间件开关而言，`gateway` 无需在 Nacos 配置这三个字段；服务自身字段（`Name`、`Host`、`Port`、`Timeout`）、`MaxBytes` 与 `Upstreams` 仍需按服务配置填写。
+`gateway` 的中间件开关由代码收口：`Middlewares.Timeout` / `Middlewares.Gunzip` 固定为 `false`（透明反向代理要求响应体不被整包缓冲、请求体不被解压改写，即使 Nacos 写入 `true` 也会被覆盖）；`Middlewares.MaxBytes` 随 `MaxBytes` 是否为正自动开关，但仅检查声明的 ContentLength；长度未知（含 chunked 传输）的请求会通过此检查，不是完整请求体大小上限。因此就中间件开关而言，`gateway` 无需在 Nacos 配置这三个字段；服务自身字段（`Name`、`Host`、`Port`、`Timeout`）、`MaxBytes` 与 `Upstreams` 仍需按服务配置填写。
 
 `user-auth` 服务配置的 `EnforceSendCodeCaptcha` 控制发码接口是否强制校验图形验证码，默认 `false` 以兼容尚未适配的前端；前端 #51 上线后在 `user-auth` Data ID 顶层置为 `true`，并**重启所有 `user-auth` 实例**（配置仅在启动时加载），随后确认不带 `image_id` / `verify_code` 的发码请求会被拒绝。
 
@@ -49,7 +51,7 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 - SMTP Host、端口、账号、密码：四项都是 `user-auth` 的启动必需项（缺任一项会直接 panic，与 `EmailCodeExpired` 的 fail-fast 同类），因为投递 worker 在进程启动阶段就开始工作
 - 对象存储 AccessKey、SecretKey、Bucket、Domain
 - 中间件开关（`Middlewares`，如 `Recover`）
-- RPC 鉴权共享密钥（`RpcAuth.Token`）：服务间 RPC 调用鉴权，所有 RPC server/API client 共享；**缺失时全部服务启动失败（fail closed）**，上线前必须先配好
+- RPC 鉴权共享密钥（`RpcAuth.Token`）：服务间 RPC 调用鉴权，所有 RPC server/API client 共享；**缺失时使用该 RPC 鉴权的服务启动失败（fail closed，Gateway 不读取该字段）**，上线前必须先配好
 
 ## 环境变量
 
