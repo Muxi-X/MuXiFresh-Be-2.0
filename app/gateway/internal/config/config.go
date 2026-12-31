@@ -3,6 +3,13 @@
 package config
 
 import (
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+
+	"MuXiFresh-Be-2.0/app/gateway/internal/route"
+	"MuXiFresh-Be-2.0/common/configvalidate"
 	"MuXiFresh-Be-2.0/common/infra"
 
 	"github.com/zeromicro/go-zero/rest"
@@ -46,4 +53,39 @@ func (c *Config) ApplyInfra() {
 	c.RestConf.Middlewares.Timeout = false
 	c.RestConf.Middlewares.Gunzip = false
 	c.RestConf.Middlewares.MaxBytes = c.RestConf.MaxBytes > 0
+}
+
+// ValidateStartup intentionally does not require shared RPC/DB/Redis settings:
+// the gateway only consumes REST settings and its static upstream table.
+func (c *Config) ValidateStartup(v *configvalidate.Validator) {
+	v.REST(c.RestConf)
+	names := make(map[string]bool, len(c.Upstreams))
+	for i, upstream := range c.Upstreams {
+		field := fmt.Sprintf("Upstreams[%d]", i)
+		if strings.TrimSpace(upstream.Name) == "" {
+			v.ServiceField(field+".Name", "required")
+		} else if names[upstream.Name] {
+			v.ServiceField(field+".Name", "must be unique")
+		}
+		names[upstream.Name] = true
+		if strings.TrimSpace(upstream.Host) == "" {
+			v.ServiceField(field+".Host", "required")
+		} else if !configvalidate.ValidHost(upstream.Host) {
+			v.ServiceField(field+".Host", "must be a host name or IP address without scheme, port, or path")
+		} else if target, err := url.Parse("http://" + net.JoinHostPort(upstream.Host, "1")); err != nil || target.Hostname() != upstream.Host || target.User != nil || target.Path != "" || target.RawQuery != "" || target.Fragment != "" {
+			v.ServiceField(field+".Host", "must be a host name or IP address without scheme, port, or path")
+		}
+		if !configvalidate.ValidPort(upstream.Port) {
+			v.ServiceField(field+".Port", "must be a TCP port between 1 and 65535")
+		}
+	}
+	required := make(map[string]bool)
+	for _, rule := range route.Default() {
+		if !names[rule.Upstream] && !required[rule.Upstream] {
+			// The name here is from the trusted built-in route table, not the
+			// input document.
+			v.ServiceField("Upstreams", "missing required upstream "+rule.Upstream)
+			required[rule.Upstream] = true
+		}
+	}
 }

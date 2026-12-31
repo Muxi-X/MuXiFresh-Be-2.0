@@ -38,10 +38,13 @@ func disableSensitiveRPCServerLogging() {
 }
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("accountCenter", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "accountCenter", &c, &c.Infra) {
+		return
+	}
 	disableSensitiveRPCServerLogging()
 	ctx := svc.NewServiceContext(c)
 

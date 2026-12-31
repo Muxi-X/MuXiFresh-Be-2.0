@@ -20,10 +20,13 @@ import (
 var configFile = flag.String("f", "etc/schedule.yaml", "the config file")
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("schedule-rpc", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "schedule-rpc", &c, &c.Infra) {
+		return
+	}
 	ctx := svc.NewServiceContext(c)
 
 	s := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {

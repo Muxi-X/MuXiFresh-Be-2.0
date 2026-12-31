@@ -19,10 +19,13 @@ import (
 var configFile = flag.String("f", "etc/user-auth.yaml", "the config file")
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("user-auth", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "user-auth", &c, &c.Infra) {
+		return
+	}
 
 	server := rest.MustNewServer(c.RestConf)
 

@@ -14,10 +14,13 @@ import (
 var configFile = flag.String("f", "etc/review.yaml", "the config file")
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("review", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "review", &c, &c.Infra) {
+		return
+	}
 
 	server := rest.MustNewServer(c.RestConf)
 	defer server.Stop()

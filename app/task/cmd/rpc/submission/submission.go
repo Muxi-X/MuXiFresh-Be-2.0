@@ -20,10 +20,13 @@ import (
 var configFile = flag.String("f", "etc/submission.yaml", "the config file")
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("submission", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "submission", &c, &c.Infra) {
+		return
+	}
 	if err := svc.EnsureSubmissionIndex(c.Infra.MongoDB.URL, c.Infra.MongoDB.DB); err != nil {
 		panic(err)
 	}

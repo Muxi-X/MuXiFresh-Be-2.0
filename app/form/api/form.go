@@ -15,10 +15,13 @@ import (
 var configFile = flag.String("f", "etc/form-api.yaml", "the config file")
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("form-api", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "form-api", &c, &c.Infra) {
+		return
+	}
 
 	server := rest.MustNewServer(c.RestConf)
 	defer server.Stop()

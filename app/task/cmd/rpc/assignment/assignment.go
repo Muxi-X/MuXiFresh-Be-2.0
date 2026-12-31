@@ -20,10 +20,13 @@ import (
 var configFile = flag.String("f", "etc/assignment.yaml", "the config file")
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("assignment", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "assignment", &c, &c.Infra) {
+		return
+	}
 	ctx := svc.NewServiceContext(c)
 
 	s := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
