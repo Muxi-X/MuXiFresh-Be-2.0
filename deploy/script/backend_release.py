@@ -9,7 +9,7 @@ import sys
 import time
 
 SERVICES = ("form", "gateway", "intro", "review", "schedule", "task", "user", "userauth")
-GLOBAL_PATHS = ("go.mod", "go.sum", ".github/workflows/deploy.yaml", "deploy/script/backend_release.py")
+GLOBAL_PATHS = ("go.mod", "go.sum", ".github/workflows/deploy.yaml", "deploy/script/backend_release.py", "deploy/script/backend_artifacts.py")
 
 
 def api(path):

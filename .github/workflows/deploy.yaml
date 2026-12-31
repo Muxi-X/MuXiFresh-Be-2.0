@@ -18,12 +18,14 @@ on:
       - 'go.sum'
       - '.github/workflows/deploy.yaml'
       - 'deploy/script/backend_release.py'
+      - 'deploy/script/backend_artifacts.py'
 
   pull_request:
     paths:
       - '.github/workflows/deploy.yaml'
       - 'deploy/script/backend_release.py'
       - 'deploy/script/test_backend_release.py'
+      - 'deploy/script/backend_artifacts.py'
 
 permissions:
   contents: read
@@ -46,6 +48,8 @@ jobs:
     outputs:
       services: ${{ steps.services.outputs.services }}
       version: ${{ steps.services.outputs.version }}
+      batch: ${{ steps.mode.outputs.batch }}
+      workers: ${{ steps.mode.outputs.workers }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -59,6 +63,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ github.event_name == 'push' && 'plan' || 'validation' }}
         run: python3 deploy/script/backend_release.py "$MODE"
+
+      # Capture the opt-in once per run. A PR never enables deployment.
+      - name: Select deployment mode
+        id: mode
+        env:
+          BATCH_REQUESTED: ${{ vars.FRESH_BACKEND_BATCH_DEPLOY }}
+          WORKERS: ${{ vars.FRESH_BACKEND_PULL_WORKERS || '2' }}
+        run: |
+          set -euo pipefail
+          batch=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BATCH_REQUESTED" == true ]]; then
+            [[ "$WORKERS" =~ ^(1|2|4)$ ]] || exit 1
+            batch=true
+          else
+            WORKERS=2
+          fi
+          printf 'batch=%s\nworkers=%s\n' "$batch" "$WORKERS" >> "$GITHUB_OUTPUT"
 
   compile:
     if: needs.changes.outputs.services != '[]'
@@ -207,6 +228,12 @@ jobs:
       matrix:
         service: ${{ fromJSON(needs.changes.outputs.services) }}
     steps:
+      - name: Checkout digest artifact helper
+        if: needs.changes.outputs.batch == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download compiled context
         uses: actions/download-artifact@v4
         with:
@@ -272,15 +299,24 @@ jobs:
           TAG: ${{ secrets.ALIYUN_REGISTRY }}/${{ secrets.ALIYUN_NAMESPACE }}/muxifresh-${{ matrix.service }}:${{ needs.changes.outputs.version }}
           SERVICE: ${{ matrix.service }}
           VERSION: ${{ needs.changes.outputs.version }}
+          BATCH_DEPLOY: ${{ needs.changes.outputs.batch }}
         run: |
           set -euo pipefail
           docker tag "muxifresh-${SERVICE}:${VERSION}" "$TAG"
+          push_log="${RUNNER_TEMP}/backend-push-${SERVICE}.log"
+          push_image() {
+            if [[ "$BATCH_DEPLOY" == true ]]; then
+              docker push "$TAG" 2>&1 | tee "$push_log"
+            else
+              docker push "$TAG"
+            fi
+          }
           # 针对跨国网络波动增加最多 5 次重试机制
           echo "Pushing image $TAG to Aliyun..."
           success=false
           for i in {1..5}; do
             echo "Push attempt $i/5..."
-            if docker push "$TAG"; then
+            if push_image; then
               success=true
               echo "Push succeeded on attempt $i!"
               break
@@ -294,6 +330,22 @@ jobs:
             echo "ERROR: Failed to push image after 5 attempts due to network issues." >&2
             exit 1
           fi
+
+          if [[ "$BATCH_DEPLOY" == true ]]; then
+            size="$(docker image inspect --format '{{.Size}}' "$TAG")"
+            python3 deploy/script/backend_artifacts.py record "$SERVICE" "$GITHUB_SHA" "$size" "$push_log" \
+              "${RUNNER_TEMP}/backend-digest-${SERVICE}.json"
+          fi
+
+      - name: Upload immutable published digest
+        if: needs.changes.outputs.batch == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-digest-${{ matrix.service }}-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-digest-${{ matrix.service }}.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
 
   deploy:
     if: github.event_name == 'push' && needs.changes.outputs.services != '[]'
@@ -335,27 +387,47 @@ jobs:
           printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
+      - name: Download immutable published digests
+        if: needs.changes.outputs.batch == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: backend-digest-*-${{ github.sha }}
+          path: ${{ runner.temp }}/backend-digests
+          merge-multiple: true
+
       - name: Deploy selected services serially
         env:
           PROD_SERVER: ${{ secrets.PROD_SERVER }}
           PROD_SERVER_USER: ${{ secrets.PROD_SERVER_USER }}
           SERVICES_JSON: ${{ needs.changes.outputs.services }}
           VERSION: ${{ needs.changes.outputs.version }}
+          BATCH_DEPLOY: ${{ needs.changes.outputs.batch }}
+          PULL_WORKERS: ${{ needs.changes.outputs.workers }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9a-f]{7}$ ]] || exit 1
+          [[ "$VERSION" =~ ^[0-9a-f]{7}$ && "$VERSION" == "${GITHUB_SHA:0:7}" ]] || exit 1
+          ssh_options=(
+            -F /dev/null -i ~/.ssh/deploy_key
+            -o BatchMode=yes
+            -o ConnectTimeout=15
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile=~/.ssh/known_hosts
+          )
+          if [[ "$BATCH_DEPLOY" == true ]]; then
+            # The root-owned script independently validates every argument, holds
+            # one lock across the full batch, and checks its revision high-water mark.
+            batch_args="$(python3 deploy/script/backend_artifacts.py batch "$SERVICES_JSON" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$PULL_WORKERS" "${RUNNER_TEMP}/backend-digests")"
+            timeout 115m ssh "${ssh_options[@]}" "$PROD_SERVER_USER@$PROD_SERVER" \
+              "sudo -n /usr/local/sbin/fresh-deploy-backend $batch_args"
+            exit 0
+          fi
           jq -e 'type == "array" and length > 0 and all(.[]; IN("form","gateway","intro","review","schedule","task","user","userauth"))' <<< "$SERVICES_JSON" >/dev/null
           mapfile -t services < <(jq -r '.[]' <<< "$SERVICES_JSON")
           failed=()
           for service in "${services[@]}"; do
             echo "::group::Deploy $service"
-            if timeout 15m ssh -F /dev/null -i ~/.ssh/deploy_key \
-              -o BatchMode=yes \
-              -o ConnectTimeout=15 \
-              -o IdentitiesOnly=yes \
-              -o StrictHostKeyChecking=yes \
-              -o UserKnownHostsFile=~/.ssh/known_hosts \
-              "$PROD_SERVER_USER@$PROD_SERVER" \
+            if timeout 15m ssh "${ssh_options[@]}" "$PROD_SERVER_USER@$PROD_SERVER" \
               "sudo -n /usr/local/sbin/fresh-deploy-backend $service $VERSION"; then
               echo "Deployed $service"
             else
