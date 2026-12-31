@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	// 写入新码时同时清除旧的「已消费标记」：标记存在即代表这一代的码被用过，
+	// 写入新码时同时清除旧的「已消费标记」：标记绑定最近一次消费回执，
 	// 新一代码写入后旧标记必须失效。
 	setEmailCodeScript = `
 redis.call('setex', KEYS[1], ARGV[2], ARGV[1])
+redis.call('setex', KEYS[3], ARGV[2], ARGV[3])
 redis.call('del', KEYS[2])
 return 1`
 
@@ -22,21 +23,20 @@ return 1`
 	consumeEmailCodeScript = `
 if redis.call('get', KEYS[1]) == ARGV[1] then
 	local ttl = redis.call('pttl', KEYS[1])
-	redis.call('del', KEYS[1])
-	if ttl > 0 then
-		redis.call('psetex', KEYS[2], ttl, ARGV[1])
-	else
-		redis.call('del', KEYS[2])
+	if ttl <= 0 then
+		return 0
 	end
+	redis.call('del', KEYS[1])
+	redis.call('psetex', KEYS[2], ttl, ARGV[2] .. ':' .. ARGV[1])
 	return 1
 end
 return 0`
 
-	// 恢复本次消费掉的码：仅当「已消费标记」仍是本码、且当前没有更新的码时才写回，
+	// 恢复本次消费掉的码：仅当「已消费标记」仍是本次回执与短码、且当前没有更新的码时才写回，
 	// 并把标记剩余的 TTL 原样应用给码，使其不晚于原始截止时间；剩余 TTL 已耗尽则
 	// 视为失败，不复活过期码。
 	restoreEmailCodeScript = `
-if redis.call('get', KEYS[2]) == ARGV[1] then
+if redis.call('get', KEYS[2]) == ARGV[2] .. ':' .. ARGV[1] then
 	local ttl = redis.call('pttl', KEYS[2])
 	if ttl <= 0 then
 		redis.call('del', KEYS[2])
@@ -52,21 +52,23 @@ return 0`
 
 	// 投递前只读检查：旧码已过期、被消费或被重发覆盖时，跳过邮件。
 	currentEmailCodeScript = `
-if redis.call('get', KEYS[1]) == ARGV[1] and redis.call('pttl', KEYS[1]) > 0 then
+if redis.call('get', KEYS[1]) == ARGV[1] and redis.call('get', KEYS[2]) == ARGV[2] and redis.call('pttl', KEYS[1]) > 0 and redis.call('pttl', KEYS[2]) > 0 then
     return 1
 end
 return 0`
 
-	// 发送失败回滚：仅当值仍为本次写入的码时才删除，避免误删重发覆盖的新码。
+	// 入队失败回滚：仅当值和代次均为本次写入的码时才删除，避免误删重发覆盖的新码。
 	deleteEmailCodeIfMatchScript = `
-if redis.call('get', KEYS[1]) == ARGV[1] then
-	redis.call('del', KEYS[1])
+if redis.call('get', KEYS[1]) == ARGV[1] and redis.call('get', KEYS[2]) == ARGV[2] then
+	redis.call('del', KEYS[1], KEYS[2])
 	return 1
 end
 return 0`
 
 	// 已消费标记的 key 前缀，放在码 key 命名空间之外，避免邮箱中含后缀时撞 key。
 	usedCodeKeyPrefix = "used:"
+	// 保持原短码 key/value 格式；独立代次 key 与短码同时过期。
+	generationCodeKeyPrefix = "emailgen:"
 
 	reserveSendCodeQuotaScript = `
 local now = tonumber(ARGV[1])
@@ -97,23 +99,35 @@ func usedCodeKey(prefix string, key string) string {
 	return usedCodeKeyPrefix + prefix + key
 }
 
-var quotaNow = time.Now
-
-func SetEmailCode(prefix string, key string, value string) error {
-	_, err := emailRedisClient.Eval(setEmailCodeScript,
-		[]string{prefix + key, usedCodeKey(prefix, key)}, value, emailCodeTTL())
-	return err
+func generationCodeKey(prefix string, key string) string {
+	return generationCodeKeyPrefix + prefix + key
 }
 
-// IsEmailCodeCurrent 检查队列中的码是否仍有效，不消费验证码也不延长 TTL。
-func IsEmailCodeCurrent(ctx context.Context, prefix, key, value string) (bool, error) {
-	if value == "" {
+var quotaNow = time.Now
+
+// SetEmailCode writes the short code and an independent random generation in one
+// script. The generation remains server-side and identifies this exact issuance,
+// even when two consecutive requests generate the same short code.
+func SetEmailCode(prefix, key, value string) (string, error) {
+	generation, err := newRandomToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = emailRedisClient.Eval(setEmailCodeScript,
+		[]string{prefix + key, usedCodeKey(prefix, key), generationCodeKey(prefix, key)}, value, emailCodeTTL(), generation)
+	return generation, err
+}
+
+// IsEmailCodeCurrent checks the exact queued issuance without consuming or
+// extending the short code's TTL. Missing generation metadata is not a match.
+func IsEmailCodeCurrent(ctx context.Context, prefix, key, value, generation string) (bool, error) {
+	if value == "" || generation == "" {
 		return false, nil
 	}
 	if emailRedisClient == nil {
 		return false, errors.New("email code redis not initialized")
 	}
-	matched, err := emailRedisClient.EvalCtx(ctx, currentEmailCodeScript, []string{prefix + key}, value)
+	matched, err := emailRedisClient.EvalCtx(ctx, currentEmailCodeScript, []string{prefix + key, generationCodeKey(prefix, key)}, value, generation)
 	if err != nil {
 		return false, err
 	}
@@ -124,35 +138,49 @@ func IsEmailCodeCurrent(ctx context.Context, prefix, key, value string) (bool, e
 	return result == 1, nil
 }
 
-// DelEmailCodeIfMatch removes the code only when it still equals value, so a
-// rollback cannot delete a newer code written by a concurrent resend.
-func DelEmailCodeIfMatch(prefix string, key string, value string) error {
-	_, err := emailRedisClient.Eval(deleteEmailCodeIfMatchScript, []string{prefix + key}, value)
+// DelEmailCodeIfMatch removes only this issuance, including when the newer code
+// happens to have the same short value.
+func DelEmailCodeIfMatch(prefix, key, value, generation string) error {
+	if generation == "" {
+		return nil
+	}
+	_, err := emailRedisClient.Eval(deleteEmailCodeIfMatchScript, []string{prefix + key, generationCodeKey(prefix, key)}, value, generation)
 	return err
 }
 
-// RestoreEmailCode re-inserts a consumed code after the follow-up business step
-// failed, so the user can retry without requesting a new one. It writes only
-// when this exact code was the most recently consumed one, no newer code exists,
-// and the original deadline has not passed, so a superseded or expired code is
-// never revived. The restored code keeps the original remaining lifetime.
-func RestoreEmailCode(prefix string, key string, value string) error {
+// RestoreEmailCode restores only the exact consumption attempt that failed, not
+// a later generation or another consumption of the same short code. The receipt
+// is issued server-side by ConsumeEmailCode and is never supplied by a client.
+// The original deadline and generation are preserved.
+func RestoreEmailCode(prefix, key, value, receipt string) error {
+	if receipt == "" {
+		return nil
+	}
 	_, err := emailRedisClient.Eval(restoreEmailCodeScript,
-		[]string{prefix + key, usedCodeKey(prefix, key)}, value)
+		[]string{prefix + key, usedCodeKey(prefix, key)}, value, receipt)
 	return err
 }
 
-func VerifyEmailCode(prefix string, key string, value string) bool {
+// ConsumeEmailCode returns a unique receipt on success, or an empty string on
+// rejection/error. Legacy active short-code values remain valid across upgrades;
+// a new receipt is generated for every consumption, including after restoration.
+func ConsumeEmailCode(prefix, key, value string) string {
 	if value == "" {
-		return false
+		return ""
+	}
+	receipt, err := newRandomToken()
+	if err != nil {
+		return ""
 	}
 	matched, err := emailRedisClient.Eval(consumeEmailCodeScript,
-		[]string{prefix + key, usedCodeKey(prefix, key)}, value)
+		[]string{prefix + key, usedCodeKey(prefix, key)}, value, receipt)
 	if err != nil {
-		return false
+		return ""
 	}
-	result, ok := matched.(int64)
-	return ok && result == 1
+	if result, ok := matched.(int64); ok && result == 1 {
+		return receipt
+	}
+	return ""
 }
 
 // TakeSendCodeQuota 原子预占按邮箱统计的实际发码配额；需在校验通过后调用。
@@ -161,7 +189,7 @@ func TakeSendCodeQuota(ctx context.Context, email string) (bool, string, error) 
 	if emailRedisClient == nil {
 		return false, "", errors.New("send code quota redis not initialized")
 	}
-	token, err := newQuotaToken()
+	token, err := newRandomToken()
 	if err != nil {
 		return false, "", err
 	}
@@ -197,7 +225,7 @@ func ReleaseSendCodeQuota(ctx context.Context, email string, token string) error
 	return err
 }
 
-func newQuotaToken() (string, error) {
+func newRandomToken() (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err

@@ -345,8 +345,8 @@ func TestQueuedExpiredAndSupersededCodeSkipped(t *testing.T) {
 	t.Cleanup(code.CloseEmailRedis)
 	started := make(chan struct{})
 	unblock := make(chan struct{})
-	delivered := make(chan string, 4)
-	m := newWithSenderAndChecker(4, 1, func(mailbox, typ, value string, expireMinutes int) error {
+	delivered := make(chan string, 6)
+	m := newWithSenderAndChecker(6, 1, func(mailbox, typ, value string, expireMinutes int) error {
 		if mailbox == "blocking@example.com" {
 			close(started)
 			<-unblock
@@ -359,10 +359,11 @@ func TestQueuedExpiredAndSupersededCodeSkipped(t *testing.T) {
 	t.Cleanup(func() { release(); m.Close() })
 	enqueue := func(mailbox, value string) {
 		t.Helper()
-		if err := code.SetEmailCode("register", mailbox, value); err != nil {
+		generation, err := code.SetEmailCode("register", mailbox, value)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := m.Enqueue(Message{Email: mailbox, Type: "register", RandCode: value, ExpireMinutes: 10}); err != nil {
+		if err := m.Enqueue(Message{Email: mailbox, Type: "register", RandCode: value, Generation: generation, ExpireMinutes: 10}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,6 +378,9 @@ func TestQueuedExpiredAndSupersededCodeSkipped(t *testing.T) {
 	server.SetTTL("registerexpired@example.com", time.Second)
 	server.FastForward(2 * time.Second)
 	enqueue("superseded@example.com", "latest")
+	// Two different issuance generations intentionally share one short code.
+	enqueue("collision@example.com", "collision")
+	enqueue("collision@example.com", "collision")
 	release()
 	m.Close()
 	close(delivered)
@@ -384,10 +388,10 @@ func TestQueuedExpiredAndSupersededCodeSkipped(t *testing.T) {
 	for value := range delivered {
 		got = append(got, value)
 	}
-	if strings.Join(got, ",") != "blocking,latest" {
+	if strings.Join(got, ",") != "blocking,latest,collision" {
 		t.Fatalf("unexpected SMTP calls: %v", got)
 	}
-	if !code.VerifyEmailCode("register", "superseded@example.com", "latest") {
+	if code.ConsumeEmailCode("register", "superseded@example.com", "latest") == "" {
 		t.Fatal("delivery consumed most recent code")
 	}
 }
@@ -398,7 +402,7 @@ func TestDeliverRechecksAfterSMTPFailure(t *testing.T) {
 	m := newWithSenderAndChecker(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
 		sends++
 		return errors.New("transient")
-	}, func(ctx context.Context, typ, mailbox, value string) (bool, error) {
+	}, func(ctx context.Context, typ, mailbox, value, generation string) (bool, error) {
 		checks++
 		return checks == 1, nil
 	})
@@ -416,7 +420,7 @@ func TestDeliverRetriesCodeCheckButNeverSendsOnUnknownState(t *testing.T) {
 		m := newWithSenderAndChecker(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
 			sends++
 			return nil
-		}, func(ctx context.Context, typ, mailbox, value string) (bool, error) {
+		}, func(ctx context.Context, typ, mailbox, value, generation string) (bool, error) {
 			checks++
 			if _, ok := ctx.Deadline(); !ok {
 				t.Error("missing code check deadline")
@@ -522,7 +526,7 @@ func TestCodeCheckLogsDoNotLeakRedisError(t *testing.T) {
 	m := newWithSenderAndChecker(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
 		t.Error("must not send when code validity is unknown")
 		return nil
-	}, func(ctx context.Context, typ, mailbox, value string) (bool, error) {
+	}, func(ctx context.Context, typ, mailbox, value, generation string) (bool, error) {
 		return false, errors.New(mailbox + " " + value)
 	})
 	t.Cleanup(m.Close)

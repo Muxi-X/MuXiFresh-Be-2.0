@@ -48,6 +48,7 @@ type Message struct {
 	Email         string
 	Type          string
 	RandCode      string
+	Generation    string
 	ExpireMinutes int
 }
 
@@ -64,7 +65,7 @@ var (
 type Sender func(mailbox, typ, code string, expireMinutes int) error
 
 // CodeChecker 在每次 SMTP 尝试前确认此验证码仍是 Redis 中的有效码。
-type CodeChecker func(ctx context.Context, typ, mailbox, code string) (bool, error)
+type CodeChecker func(ctx context.Context, typ, mailbox, code, generation string) (bool, error)
 
 type queuedMessage struct {
 	Message
@@ -223,7 +224,7 @@ func (m *Mailer) deliverQueued(msg queuedMessage) {
 
 		if m.check != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), codeCheckTimeout)
-			current, err := m.check(ctx, msg.Type, msg.Email, msg.RandCode)
+			current, err := m.check(ctx, msg.Type, msg.Email, msg.RandCode, msg.Generation)
 			cancel()
 			if err != nil {
 				lastStage = "code_check"
