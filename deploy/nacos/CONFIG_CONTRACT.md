@@ -59,7 +59,7 @@
 | `form-rpc` (RPC) | `Etcd.Key` | Etcd、RpcAuth、MongoDB |
 | `intro-api` (API) | `IntroConf` | Etcd、RpcAuth |
 | `intro-rpc` (RPC) | `Etcd.Key` | Etcd、RpcAuth、MongoDB |
-| `gateway` (API) | `Upstreams`（路由表所需 6 个上游），`MaxBytes`（正数才启用大小过滤） | 当前只使用 shared REST Middlewares，不使用 Etcd、RpcAuth、MongoDB 等连接参数 |
+| `gateway` (API) | `Upstreams`（路由表所需 6 个上游），`MaxBytes`（正数才启用声明长度过滤） | 当前只使用 shared REST Middlewares，不使用 Etcd、RpcAuth、MongoDB 等连接参数 |
 
 有 RPC client 的 API，常规部署使用 `<ClientConf>.Etcd.Key` + infra 的 Etcd Hosts。
 go-zero 也支持直接 `Endpoints` 或自定义 `Target`；不要把这些合法模式误判为
@@ -96,7 +96,7 @@ Nacos 解码 into zero struct 后，省略和显式 false/0 在普通 bool/int �
 | `Name`、`Port` | 无 | 空/0；部署需明确服务名与实际端口，未绑定到预期端口的 0 不能当作有效部署。 |
 | `Host` | 0.0.0.0 | 空字符串；建议显式填写绑定地址。 |
 | `MaxConns` | 10000 | 0；`MaxConnsHandler` 对非正数不限制连接数，即使相应开关开启。 |
-| `MaxBytes` | 1048576 | 0；非正数不限制 Content-Length；启用此中间件且需要限制时应显式填写正数。Gateway 有额外硬性规则。 |
+| `MaxBytes` | 1048576 | 0；非正数不限制 Content-Length。启用且填正数时，只拒绝声明的 ContentLength 超过限制的请求；长度未知（含 chunked 传输）的请求仍会通过，不是完整的请求体大小上限。Gateway 有额外硬性规则。 |
 | `Timeout` | 3000（毫秒） | 0；未配置路由自定义超时时，`TimeoutHandler` 对非正数无操作。 |
 | `CpuThreshold` | 900（千分比，0–1000） | 0；不创建 CPU 阈值负载保护实例；按服务决定合法 0 与正数。 |
 | `Middlewares.Trace/Log/Prometheus/MaxConns/Breaker/Shedding/Timeout/Recover/Metrics/MaxBytes/Gunzip` | 各 true | 各 false；仍受 infra true-only 注入（Gateway 例外）。 |
@@ -163,7 +163,10 @@ Name 可为 Log.ServiceName 与 Telemetry.Name 提供运行时回退。
 代码在 shared middleware 注入之后无条件将 `Middlewares.Timeout=false`
 （避免对下载等流式响应整包缓冲）与 `Middlewares.Gunzip=false`
 （避免在未改写 Content-Encoding 的情况下替换请求体）。`Middlewares.MaxBytes`
-由 `MaxBytes > 0` 决定，覆盖 service/infra 两方的开关。
+由 `MaxBytes > 0` 决定，覆盖 service/infra 两方的开关。该 middleware 只比较请求的
+声明长度 `ContentLength`（大于限制时返回 HTTP 413），不会在读取或转发过程中累计
+实际字节数。长度未知（包括 chunked 传输）的请求会通过该检查；不要将它当作完整
+请求体大小上限，若需限制流式请求，应在适当的入口另行实施可覆盖流式读取的限制策略。
 
 Gateway 的 `Upstreams` 是服务专有的数组，包含 Name、Host、Port。
 当前 route.Default 需要 auth、user、task、review、form、schedule 六个上游；
@@ -253,11 +256,11 @@ Upstreams:
 本阶段纯测试入口（不连接 Nacos/Etcd/Redis/MongoDB）：
 
 ```sh
-go test ./common/nacos ./common/infra ./app/gateway/internal/config ./app/task/cmd/api/internal/config
+go test ./common/nacos ./common/infra ./app/gateway/... ./app/task/cmd/api/internal/config
 ```
 
 这些测试固定当前 YAML 解码、go-zero fork 默认值差异、false/0 的绑定、infra
-overlay/true-only 合并及 Gateway 例外。未来改变其中任一行为，都应说明旧配置迁移方案，
+overlay/true-only 合并及 Gateway 例外（包括仅检查 ContentLength 的现行限制）。未来改变其中任一行为，都应说明旧配置迁移方案，
 而不是仅修改测试预期。
 
 #112 后续仍需：

@@ -37,7 +37,7 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 
 配置中的密码、JWT 密钥、域名、MongoDB 地址等均按环境填入实际值，直接维护在云端 Nacos。所有验证 JWT 的服务应使用与 `user-auth` 相同的 `JwtAuth.AccessSecret`。
 
-`gateway` 的中间件开关由代码收口：`Middlewares.Timeout` / `Middlewares.Gunzip` 固定为 `false`（透明反向代理要求响应体不被整包缓冲、请求体不被解压改写，即使 Nacos 写入 `true` 也会被覆盖）；`Middlewares.MaxBytes` 随 `MaxBytes` 是否为正自动开关。因此就中间件开关而言，`gateway` 无需在 Nacos 配置这三个字段；服务自身字段（`Name`、`Host`、`Port`、`Timeout`）、`MaxBytes` 与 `Upstreams` 仍需按服务配置填写。
+`gateway` 的中间件开关由代码收口：`Middlewares.Timeout` / `Middlewares.Gunzip` 固定为 `false`（透明反向代理要求响应体不被整包缓冲、请求体不被解压改写，即使 Nacos 写入 `true` 也会被覆盖）；`Middlewares.MaxBytes` 随 `MaxBytes` 是否为正自动开关，但仅检查声明的 ContentLength；长度未知（含 chunked 传输）的请求会通过此检查，不是完整请求体大小上限。因此就中间件开关而言，`gateway` 无需在 Nacos 配置这三个字段；服务自身字段（`Name`、`Host`、`Port`、`Timeout`）、`MaxBytes` 与 `Upstreams` 仍需按服务配置填写。
 
 `user-auth` 服务配置的 `EnforceSendCodeCaptcha` 控制发码接口是否强制校验图形验证码，默认 `false` 以兼容尚未适配的前端；前端 #51 上线后在 `user-auth` Data ID 顶层置为 `true`，并**重启所有 `user-auth` 实例**（配置仅在启动时加载），随后确认不带 `image_id` / `verify_code` 的发码请求会被拒绝。
 
