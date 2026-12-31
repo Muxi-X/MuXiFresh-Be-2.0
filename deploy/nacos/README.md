@@ -1,6 +1,8 @@
 # Nacos YAML 配置约定
 
-Nacos 中的配置内容统一使用 YAML，不再接受 JSON。所有运行配置自托管在云端 Nacos，仓库内不保存配置模板或运行配置。
+Nacos 中的配置内容统一使用 YAML。所有运行配置自托管在云端 Nacos，仓库内不保存可直接部署的配置模板或运行配置。
+
+各服务及 go-zero 字段的现行配置契约、零值/默认值差异和合成示例见 [CONFIG_CONTRACT.md](CONFIG_CONTRACT.md)。
 
 配置分为两类：
 
@@ -49,7 +51,7 @@ Nacos 自身的地址和账号仍通过环境变量传入，因为应用必须�
 - SMTP Host、端口、账号、密码：四项都是 `user-auth` 的启动必需项（缺任一项会直接 panic，与 `EmailCodeExpired` 的 fail-fast 同类），因为投递 worker 在进程启动阶段就开始工作
 - 对象存储 AccessKey、SecretKey、Bucket、Domain
 - 中间件开关（`Middlewares`，如 `Recover`）
-- RPC 鉴权共享密钥（`RpcAuth.Token`）：服务间 RPC 调用鉴权，所有 RPC server/API client 共享；**缺失时全部服务启动失败（fail closed）**，上线前必须先配好
+- RPC 鉴权共享密钥（`RpcAuth.Token`）：服务间 RPC 调用鉴权，所有 RPC server/API client 共享；**缺失时使用该 RPC 鉴权的服务启动失败（fail closed，Gateway 不读取该字段）**，上线前必须先配好
 
 ## 环境变量
 
