@@ -374,6 +374,57 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(json.loads(state.read_text())["pending"], [])
         self.assertNotIn(self.docker.ref("form", "a" * 7), self.docker.images)
 
+    def assert_interrupt_stops_pending_cleanup(self, stage):
+        for n, sha in enumerate(("a" * 40, "b" * 40), start=10):
+            self.deploy(("form",), run=n, sha=sha)
+        self.docker.fail_rm = True
+        self.deploy(("form",), run=12, sha="c" * 40)
+        retention = self.directory / ".fresh-backend-retained.json"
+        journal = self.directory / ".fresh-backend-journal.json"
+        before_retention = retention.read_bytes()
+        self.assertEqual(len(json.loads(before_retention)["pending"]), 2)
+        self.assertFalse(journal.exists())
+        before_env = self.env.read_bytes()
+        before_containers = json.loads(json.dumps(self.docker.containers))
+        before_images = self.docker.images.copy()
+        original_run = self.docker.run
+        lists = 0
+        interrupted_at = None
+
+        def interrupt(*command, **kwargs):
+            nonlocal lists, interrupted_at
+            if command[:2] == ("image", "ls"):
+                lists += 1
+            should_interrupt = (
+                (stage == "list" and command[:2] == ("image", "ls"))
+                or (stage == "remove" and command[:2] == ("image", "rm"))
+                or (stage == "recheck" and lists == 2 and command[:2] == ("image", "inspect"))
+            )
+            if should_interrupt and interrupted_at is None:
+                interrupted_at = len(self.docker.calls)
+                backend.INTERRUPTS.handler(signal.SIGTERM, None)
+            return original_run(*command, **kwargs)
+
+        with patch.object(self.docker, "run", side_effect=interrupt):
+            with self.assertRaises(backend.Interrupted):
+                self.deploy(("form",), run=13, sha="d" * 40)
+        self.assertIsNotNone(interrupted_at)
+        self.assertEqual(len(self.docker.calls), interrupted_at)
+        self.assertEqual(self.env.read_bytes(), before_env)
+        self.assertEqual(self.docker.containers, before_containers)
+        self.assertEqual(self.docker.images, before_images)
+        self.assertEqual(retention.read_bytes(), before_retention)
+        self.assertFalse(journal.exists())
+
+    def test_interrupt_during_pending_cleanup_listing_stops_deployment(self):
+        self.assert_interrupt_stops_pending_cleanup("list")
+
+    def test_interrupt_during_pending_cleanup_removal_stops_deployment(self):
+        self.assert_interrupt_stops_pending_cleanup("remove")
+
+    def test_interrupt_during_pending_cleanup_recheck_stops_deployment(self):
+        self.assert_interrupt_stops_pending_cleanup("recheck")
+
     def test_partial_batch_persists_pending_refs_until_next_run(self):
         for n, sha in enumerate(("a" * 40, "b" * 40), start=10):
             self.deploy(("form",), run=n, sha=sha)

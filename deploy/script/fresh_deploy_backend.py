@@ -663,11 +663,15 @@ class Deployment:
                     try:
                         if self.image_id(ref) == image_id:
                             self.docker.run("image", "rm", ref, output=False)  # no force/global prune
+                    except Interrupted:
+                        raise
                     except DeployError:
                         emit(event="cleanup_skipped")
             # Re-list; only forget refs proven absent, taken over by a retained
             # release, or changed to another ID by an out-of-band owner.
             existing = self.local_refs()
+        except Interrupted:
+            raise
         except DeployError:
             emit(event="cleanup_skipped")
             return
@@ -679,6 +683,8 @@ class Deployment:
             try:
                 if self.image_id(ref) == item["id"]:
                     pending.append(item)
+            except Interrupted:
+                raise
             except DeployError:
                 # A failed inspect alone could be a transient daemon error.
                 # Keep the entry if the independent successful listing still has it.
