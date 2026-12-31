@@ -236,13 +236,15 @@ func (v *Validator) SMTP(c infra.SMTPConf) {
 	if !nonBlank(c.Host) {
 		v.InfraField("SMTP.Host", "required")
 	}
-	// net.Dial accepts named services as well as numeric ports. Validate
-	// numeric ports without rejecting intentionally configured service names.
+	// Match net.Dial's local TCP service-name resolution (e.g. smtp) as
+	// well as numeric ports, without contacting the configured mail server.
 	if !nonBlank(c.Port) {
 		v.InfraField("SMTP.Port", "required")
-	} else if port, err := strconv.Atoi(c.Port); err == nil && !ValidPort(port) {
+	} else if port, err := net.LookupPort("tcp", c.Port); err != nil || !ValidPort(port) {
 		v.InfraField("SMTP.Port", "must be a valid TCP port or service name")
 	}
+	// The same value is passed to the SMTP auth mechanism and sender
+	// address. Match the sender parser without rewriting the auth username.
 	if _, err := mail.ParseAddress(c.UserName); err != nil {
 		v.InfraField("SMTP.UserName", "must be a valid sender address")
 	}

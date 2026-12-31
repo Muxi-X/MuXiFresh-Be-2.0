@@ -84,3 +84,19 @@ func TestMongoDBURIValidationDoesNotRequireReachableHost(t *testing.T) {
 		}
 	}
 }
+
+func TestSMTPPortUsesRuntimeServiceResolution(t *testing.T) {
+	c := fixture.Infra().SMTP
+	for _, port := range []string{"465", "smtp"} {
+		c.Port = port
+		v := configvalidate.New("user-auth", "shared-test")
+		v.SMTP(c)
+		if err := v.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Port = "fixture-not-a-real-tcp-service"
+	v := configvalidate.New("user-auth", "shared-test")
+	v.SMTP(c)
+	fixture.ExpectFields(t, v.Err(), configvalidate.Problem{DataID: "shared-test", Field: "SMTP.Port"})
+}

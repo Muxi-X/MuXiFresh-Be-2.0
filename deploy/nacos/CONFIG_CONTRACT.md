@@ -276,7 +276,7 @@ service "task" startup configuration invalid: data ID "task" field UserConf.Etcd
 | JWT 验签 API | JwtAuth.AccessSecret 少于 8 字节（不改变 go-zero 已有下限） | 非签发 API 的 AccessExpire=0；intro 与 Gateway 不需要 JWT |
 | 所有 RPC server 及有 RPC client 的 API | 共享 RpcAuth.Token 为空 | Gateway 不校验此字段；不改变密钥长度和内容策略 |
 | 所有 MongoDB 使用方 | 缺失/语法非法 MongoDB.URL 或空 DB | 标准 URI 复用 driver 纯本地连接串解析；SRV URI 不做 DNS 查询，仅检查基本语法；不验证在线连接 |
-| user-auth | 两套 JWT secret/正有效期、EmailCodeExpired、CaptchaConf 及正 Height/Width/Length/ExpireTime、无效可信代理列表、Redis Host/Type、SMTP 四项及 sender 地址、ObjectStorage 四项 | EnforceSendCodeCaptcha=false、无干扰 Dotcount/Maxskew=0、Redis 无密码/Tls=false；SMTP 支持数字端口及系统服务名；不要求 DebugExpireTime/TestingKey |
+| user-auth | 两套 JWT secret/正有效期、EmailCodeExpired、CaptchaConf 及正 Height/Width/Length/ExpireTime、无效可信代理列表、Redis Host/Type、SMTP 四项及 sender 地址、ObjectStorage 四项 | EnforceSendCodeCaptcha=false、无干扰 Dotcount/Maxskew=0、Redis 无密码/Tls=false；SMTP 支持合法数字端口及系统可解析的 TCP 服务名，sender 用与发送相同的地址解析器（不改写认证用户名）；不要求 DebugExpireTime/TestingKey |
 | Gateway | 路由表必需上游、重复/空名称和无效 Host/Port | 不依赖共享 MongoDB/Redis/RpcAuth/Etcd/SMTP；保持 Timeout/Gunzip=false、MaxBytes>0 才启用的代码优先级 |
 
 MongoDB 使用方为全部 8 个 RPC server，及 `form-api`、`schedule-api`、`review`。仅 user-auth
