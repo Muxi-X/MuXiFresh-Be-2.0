@@ -96,6 +96,17 @@ func TestEveryServiceEntrypointHasPreflightGuard(t *testing.T) {
 				t.Errorf("%s: missing service Data ID", path)
 				continue
 			}
+			flagPointer, ok := call.Args[0].(*ast.StarExpr)
+			if !ok || len(assign.Lhs) != 1 {
+				t.Errorf("%s: preflight guard must dereference the registered flag", path)
+				continue
+			}
+			flagIdent, ok := flagPointer.X.(*ast.Ident)
+			registered, okRegistered := assign.Lhs[0].(*ast.Ident)
+			if !ok || !okRegistered || flagIdent.Name != registered.Name {
+				t.Errorf("%s: preflight guard must receive the registered flag", path)
+				continue
+			}
 			idLiteral, ok := call.Args[1].(*ast.BasicLit)
 			if !ok {
 				t.Errorf("%s: nonliteral service Data ID", path)

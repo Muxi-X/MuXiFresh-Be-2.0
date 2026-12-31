@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
@@ -68,6 +69,9 @@ func newNacosClient() (*startupClient, error) {
 	if !safeCacheComponent(namespace) {
 		return nil, errors.New("Nacos namespace contains an unsafe cache path character (details omitted)")
 	}
+	// In pinned v2.3.6 InitLogger returns without replacing a non-nil
+	// logger; install before constructing the first client. LogDir below is
+	// also private as defense in depth.
 	sdkLoggerOnce.Do(func() { logger.SetLogger(&redactedSDKLogger{output: func(message string) { log.Print(message) }}) })
 	cacheDir, err := os.MkdirTemp("", "muxi-nacos-startup-")
 	if err != nil {
@@ -80,6 +84,7 @@ func newNacosClient() (*startupClient, error) {
 		Password:            os.Getenv("NACOS_PASSWORD"),
 		TimeoutMs:           5000,
 		CacheDir:            cacheDir,
+		LogDir:              filepath.Join(cacheDir, "log"),
 		LogLevel:            "warn",
 		DisableUseSnapShot:  true,
 		NotLoadCacheAtStart: true,

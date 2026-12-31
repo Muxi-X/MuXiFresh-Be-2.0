@@ -100,3 +100,24 @@ func TestSMTPPortUsesRuntimeServiceResolution(t *testing.T) {
 	v.SMTP(c)
 	fixture.ExpectFields(t, v.Err(), configvalidate.Problem{DataID: "shared-test", Field: "SMTP.Port"})
 }
+
+func TestRPCListenOnHostAndPortSyntax(t *testing.T) {
+	for _, addr := range []string{":18090", "localhost:18090", "backend_internal.lan.:18090", "127.0.0.1:18090", "[::1]:18090", "[fe80::1%eth0]:18090"} {
+		c := fixture.RPCServer()
+		c.ListenOn = addr
+		c.Etcd = discov.EtcdConf{}
+		v := configvalidate.New("rpc", "shared-test")
+		v.RPCServer(c)
+		if err := v.Err(); err != nil {
+			t.Fatalf("valid fixture rejected: %s: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"bad host:18090", "host/name:18090", "127.0.0.1:+18090", "[backend:8080]:18090", "127.0.0.1:0", "127.0.0.1:65536"} {
+		c := fixture.RPCServer()
+		c.ListenOn = addr
+		c.Etcd = discov.EtcdConf{}
+		v := configvalidate.New("rpc", "shared-test")
+		v.RPCServer(c)
+		fixture.ExpectFields(t, v.Err(), configvalidate.Problem{DataID: "rpc", Field: "ListenOn"})
+	}
+}

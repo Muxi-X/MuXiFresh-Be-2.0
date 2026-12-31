@@ -11,7 +11,7 @@
 
 ## 1. 读取、覆盖和注入是三个不同阶段
 
-所有 16 个 API/RPC 进程入口均调用
+所有 16 个 API/RPC 进程入口均通过 `nacos.MustLoadServiceForStart` 调用
 `nacos.MustLoadService(dataID, &c, &c.Infra)`：
 
 1. 从当前服务 Data ID 读取 YAML 到空的 Go 配置结构体。

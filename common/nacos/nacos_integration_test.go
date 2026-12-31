@@ -2,6 +2,7 @@ package nacos
 
 import (
 	"context"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nacos-group/nacos-sdk-go/v2/clients/cache"
+	"github.com/nacos-group/nacos-sdk-go/v2/common/logger"
+	"github.com/nacos-group/nacos-sdk-go/v2/util"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 )
 
@@ -40,6 +44,7 @@ func TestNacosIntegration(t *testing.T) {
 	}
 	for _, fixture := range []struct{ dataID, content string }{
 		{"service", "Name: service\nShared: service\n"},
+		{"write-error", "Name: private-log-sentinel\n"},
 		{"infra", "Shared: infra\nEtcd:\n  Hosts: [127.0.0.1:1]\nMongoDB:\n  URL: mongodb://127.0.0.1:1\n  DB: fixture_db\nRpcAuth:\n  Token: fixture-token\nMiddlewares:\n  Recover: true\n"},
 		{"valid-api", "Name: fixture-api\nPort: 18080\nTimeout: 0\nMiddlewares:\n  Recover: false\nUserConf:\n  Etcd:\n    Key: fixture.rpc\n"},
 		{"invalid-api", "Name: fixture-api\nPort: 0\nUserConf:\n  Etcd:\n    Key: fixture.rpc\n"},
@@ -52,6 +57,46 @@ func TestNacosIntegration(t *testing.T) {
 		}
 		dataID := fixture.dataID
 		defer client.DeleteConfig(vo.ConfigParam{DataId: dataID, Group: group})
+	}
+	// Verify the real SDK honors our logger after NewConfigClient, and
+	// exercise its write failure path (normally embeds complete config).
+	faultClient, err := newNacosClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer faultClient.CloseClient()
+	if _, ok := logger.GetLogger().(*redactedSDKLogger); !ok {
+		t.Fatal("SDK replaced the redacted startup logger")
+	}
+	faultPath := cache.GetFileName(util.GetConfigCacheKey("write-error", group, ""), filepath.Join(faultClient.cacheDir, "config"))
+	if err := os.MkdirAll(faultPath, 0700); err != nil {
+		t.Fatal("prepare synthetic cache write failure")
+	}
+	capture, err := os.CreateTemp(t.TempDir(), "sdk-output-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capture.Close()
+	oldWriter := log.Writer()
+	log.SetOutput(capture)
+	content, fetchErr := faultClient.GetConfig(vo.ConfigParam{DataId: "write-error", Group: group})
+	log.SetOutput(oldWriter)
+	if fetchErr != nil || content != "Name: private-log-sentinel\n" {
+		t.Fatal("synthetic remote config should succeed even when its cache write fails")
+	}
+	captured, err := os.ReadFile(capture.Name())
+	if err != nil || strings.Contains(string(captured), "private-log-sentinel") {
+		t.Fatal("SDK output leaked synthetic sentinel")
+	}
+	if entries, err := os.ReadDir(filepath.Join(faultClient.cacheDir, "log")); err == nil && len(entries) != 0 {
+		t.Fatal("SDK created a raw log file despite installed redacted logger")
+	}
+	faultDir := faultClient.cacheDir
+	if err := faultClient.close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(faultDir); !os.IsNotExist(err) {
+		t.Fatal("fault client's private cache not removed")
 	}
 	var target struct{ Name, Shared string }
 	if err := LoadService("service", &target, &target); err != nil {
@@ -95,6 +140,19 @@ func TestNacosIntegration(t *testing.T) {
 	output, err := exec.CommandContext(checkCtx, binary, "--check-config").CombinedOutput()
 	if err != nil || !strings.Contains(string(output), `service "form-rpc" configuration validation passed`) || strings.Contains(string(output), "Starting rpc server") {
 		t.Fatalf("candidate preflight did not exit safely: %v", err)
+	}
+	// An invalid service config must exit with only a safe diagnostic, not
+	// panic or run normal startup. The fixture value is intentionally secret-like.
+	ok, err := client.PublishConfig(vo.ConfigParam{DataId: "form-rpc", Group: group, Content: "Name: fixture-form-rpc\nListenOn: private-listen-sentinel\nEtcd:\n  Key: fixture.form.rpc\n"})
+	if err != nil || !ok {
+		t.Fatal("publish invalid preflight fixture")
+	}
+	failCtx, cancelFail := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelFail()
+	output, err = exec.CommandContext(failCtx, binary, "--check-config").CombinedOutput()
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 1 || !strings.Contains(string(output), "field ListenOn") || strings.Contains(string(output), "private-listen-sentinel") || strings.Contains(string(output), "panic:") {
+		t.Fatal("candidate preflight must exit 1 with safe field diagnostic")
 	}
 	// Fixture-publishing client is still alive; each short-lived app load
 	// must have removed its separate cache on success and failure.

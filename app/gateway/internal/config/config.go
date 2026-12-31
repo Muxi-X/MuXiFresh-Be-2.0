@@ -70,6 +70,8 @@ func (c *Config) ValidateStartup(v *configvalidate.Validator) {
 		names[upstream.Name] = true
 		if strings.TrimSpace(upstream.Host) == "" {
 			v.ServiceField(field+".Host", "required")
+		} else if !configvalidate.ValidHost(upstream.Host) {
+			v.ServiceField(field+".Host", "must be a host name or IP address without scheme, port, or path")
 		} else if target, err := url.Parse("http://" + net.JoinHostPort(upstream.Host, "1")); err != nil || target.Hostname() != upstream.Host || target.User != nil || target.Path != "" || target.RawQuery != "" || target.Fragment != "" {
 			v.ServiceField(field+".Host", "must be a host name or IP address without scheme, port, or path")
 		}

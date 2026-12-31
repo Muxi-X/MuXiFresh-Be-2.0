@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"MuXiFresh-Be-2.0/common/infra"
 	"github.com/zeromicro/go-zero/core/discov"
@@ -83,6 +85,29 @@ func nonBlank(s string) bool { return strings.TrimSpace(s) != "" }
 // listener or upstream in Fresh's static service routing.
 func ValidPort(port int) bool { return port > 0 && port <= 65535 }
 
+// ValidHost checks an unbracketed IP (including an IPv6 zone for TCP
+// listeners) or a hostname without doing DNS. Permit non-public/internal DNS
+// labels, including underscores, trailing dots and Unicode letters.
+func ValidHost(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+	}
+	if host == "" {
+		return false
+	}
+	return strings.IndexFunc(host, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-", r)
+	}) < 0
+}
+
+func decimalPort(port string) bool {
+	if port == "" || strings.IndexFunc(port, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && ValidPort(n)
+}
+
 func (v *Validator) REST(c rest.RestConf) {
 	if !nonBlank(c.Name) {
 		v.ServiceField("Name", "required")
@@ -108,8 +133,7 @@ func (v *Validator) RPCServer(c zrpc.RpcServerConf) {
 		v.ServiceField("Name", "required")
 	}
 	host, port, err := net.SplitHostPort(c.ListenOn)
-	n, portErr := strconv.Atoi(port)
-	if err != nil || portErr != nil || !ValidPort(n) || strings.TrimSpace(host) != host {
+	if err != nil || !decimalPort(port) || (host != "" && !ValidHost(host)) {
 		v.ServiceField("ListenOn", "must contain a host (or empty bind host) and TCP port between 1 and 65535")
 	}
 	if c.CpuThreshold < 0 || c.CpuThreshold > 1000 {

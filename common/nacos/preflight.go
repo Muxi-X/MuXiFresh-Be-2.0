@@ -3,6 +3,7 @@ package nacos
 import (
 	"flag"
 	"fmt"
+	"os"
 )
 
 // CheckConfigFlag is called before flag.Parse by each service process. It
@@ -16,10 +17,14 @@ func CheckConfigFlag() *bool {
 // instructs the caller to exit before creating listeners, ServiceContext,
 // service registration, database clients or background workers.
 func MustLoadServiceForStart(checkOnly bool, dataID string, target StartupConfig, infraTarget ...any) bool {
-	MustLoadService(dataID, target, infraTarget...)
 	if checkOnly {
+		if err := LoadService(dataID, target, infraTarget...); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		fmt.Printf("service %q configuration validation passed\n", dataID)
 		return false
 	}
+	MustLoadService(dataID, target, infraTarget...)
 	return true
 }

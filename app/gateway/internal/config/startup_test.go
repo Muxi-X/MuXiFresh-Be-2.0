@@ -21,6 +21,16 @@ func TestStartupValidation(t *testing.T) {
 	if c.Middlewares.Timeout || c.Middlewares.Gunzip || c.Middlewares.MaxBytes {
 		t.Fatal("gateway transparency changed")
 	}
+	for _, host := range []string{"backend_internal.lan.", "::1"} {
+		c.Upstreams[0].Host = host
+		if err := fixture.Check(id, &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, host := range []string{"backend:8080", ":80", "bad host", "host/path", "http://host"} {
+		c.Upstreams[0].Host = host
+		fixture.ExpectFields(t, fixture.Check(id, &c), configvalidate.Problem{DataID: id, Field: "Upstreams[0].Host"})
+	}
 	c.Upstreams[0].Host = ""
 	c.Upstreams[1].Name = "auth"
 	c.Upstreams[2].Port = 0
