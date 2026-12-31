@@ -60,8 +60,8 @@ jobs:
             exit 1
           fi
 
-      - name: Test deployment planner
-        run: python3 -m unittest discover -s deploy/script -p 'test_backend_release.py'
+      - name: Test deployment planner and timing analysis
+        run: python3 -m unittest discover -s deploy/script -p 'test_*.py'
 
       - name: Run go vet
         run: go vet ./...
