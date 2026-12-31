@@ -24,9 +24,14 @@ OLD = b"Value: fixture-old\n"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def cmd(args, *, env=None, timeout=60, check=True):
-    run = subprocess.run(args, env=env, timeout=timeout,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def cmd(args, *, env=None, timeout=60, check=True, umask=-1):
+    try:
+        run = subprocess.run(args, env=env, timeout=timeout, umask=umask,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except subprocess.TimeoutExpired:
+        # Keep the timeout classification usable by probe(), but never
+        # include a subprocess's full argv or captured output in a traceback.
+        raise subprocess.TimeoutExpired(args[0], timeout) from None
     if check and run.returncode:
         raise RuntimeError(f"{args[0]} command failed (exit {run.returncode}); raw output suppressed")
     return run.stdout, run.returncode
@@ -64,8 +69,8 @@ def start(version, name, password):
     }
     cmd([*DOCKER, "run", "--pull", "never", "--rm", "-d", "--name", name,
          "-p", "127.0.0.1:8848:8848", "-p", "127.0.0.1:9848:9848",
-         *[item for k, v in config.items() for item in ("-e", f"{k}={v}")],
-         image])
+         *[item for k in config for item in ("-e", k)],
+         image], env={**os.environ, **config})
     # Bootstrap only our disposable server. Endpoints differ by server generation.
     endpoint = "/nacos/v1/auth/users/admin" if version.startswith("v2") else "/nacos/v3/auth/user/admin"
     for _ in range(120):
@@ -85,7 +90,7 @@ def probe(bins, policy, directory, data_id, op, password, username="nacos"):
            "SNAPSHOT_USERNAME": username}
     try:
         output, _ = cmd([str(bins["v1" if policy == "v1" else "v2"]), str(directory), data_id, op],
-                        env=env, timeout=40)
+                        env=env, timeout=40, umask=0o022)
     except subprocess.TimeoutExpired:
         return "timeout"
     lines = [line.removeprefix("PROBE_RESULT ") for line in output.splitlines()
@@ -114,10 +119,14 @@ def fixture_snapshot(directory, data_id):
 
 def legacy_login_status(password):
     # Only status, never the returned token. Old SDK uses this exact path.
-    try:
-        return post("/nacos/v1/auth/users/login", {"username": "nacos", "password": password})
-    except urllib.error.HTTPError as err:
-        return err.code
+    for _ in range(3):
+        try:
+            return post("/nacos/v1/auth/users/login", {"username": "nacos", "password": password})
+        except urllib.error.HTTPError as err:
+            return err.code
+        except OSError:
+            time.sleep(1)
+    return None
 
 
 def legacy_config_status(password):
@@ -167,7 +176,6 @@ def matrix(version, bins, root, app_root=None):
     records = {}
     try:
         start(version, name, password)
-        records["legacy_login_http"] = legacy_login_status(password)
         create_denied_user(version, password, denied)
         records["unprivileged_identity_login"] = "ok"
         # Server may accept bootstrap before gRPC is ready. Publication is the
@@ -179,6 +187,7 @@ def matrix(version, bins, root, app_root=None):
                 time.sleep(2)
             else:
                 raise RuntimeError("authenticated fixture publication failed")
+        records["legacy_login_http"] = legacy_login_status(password)
         records["legacy_config_http"] = legacy_config_status(password)
         if app_root:
             env = {**os.environ, "NACOS_INTEGRATION_TEST": "1",
@@ -276,9 +285,13 @@ def assert_expected(version, records):
     legacy = records["v1"]
     enabled = records["v2-enabled"]
     disabled = records["v2-disabled"]
+    if records["legacy_login_http"] != 200:
+        raise RuntimeError("legacy login API status changed or transport unavailable")
     if records["unprivileged_identity_login"] != "ok":
         raise RuntimeError("unprivileged fixture identity could not authenticate")
     if version == "v2.5.2":
+        if legacy.get("snapshot_file_mode") != "0o644":
+            raise RuntimeError("v1 snapshot file mode changed under fixture umask 022")
         if records["legacy_config_http"] != 200 or any(legacy[case + "_seed"] != "old" for case in
                                                       ("network", "auth", "delete", "rbac")):
             raise RuntimeError("v1 authenticated seed failed against Nacos 2.5.2")
@@ -296,6 +309,8 @@ def assert_expected(version, records):
             or legacy["network_after_delete"] == "old"):
         raise RuntimeError("v1 snapshot network/deletion behavior changed")
     for r in (enabled, disabled):
+        if r.get("snapshot_file_mode") != "0o644":
+            raise RuntimeError("v2 snapshot file mode changed under fixture umask 022")
         for case in ("network", "auth", "delete", "rbac"):
             if r[case + "_seed"] != "old":
                 raise RuntimeError("v2 authenticated seed failed")
