@@ -15,10 +15,13 @@ import (
 var configFile = flag.String("f", "etc/schedule-api.yaml", "the config file")
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("schedule-api", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "schedule-api", &c, &c.Infra) {
+		return
+	}
 
 	server := rest.MustNewServer(c.RestConf)
 	defer server.Stop()

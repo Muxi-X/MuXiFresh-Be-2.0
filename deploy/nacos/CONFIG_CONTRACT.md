@@ -321,3 +321,36 @@ go test -race ./...
 **一次性本地测试服务器和测试凭据**），通过真实 `LoadService` 验证 service/infra 两份数据、后置校验、
 远端空配置/错误和缓存清理。实际故障矩阵独立验证网络故障、鉴权失败、配置删除、冷/暖缓存及
 旧版本差异；不得从 mock 推断生产行为。
+
+### 生产旧配置兼容性：仅校验预检（部署负责人执行）
+
+维护者可以在合并/生产替换前使用**候选镜像**验证当前配置形状，不需要输出或拷贝 Nacos 内容。
+各二进制支持 `--check-config`：使用相同读取、合并、校验、临时缓存清理路径，成功只输出服务 Data ID
+及通过标志，失败只输出上述安全诊断；随后直接退出，不创建 REST/RPC listener、ServiceContext、数据库模型/索引、
+Etcd 注册、SMTP worker，也不发布或修改 Nacos 配置。只使用经授权的**只读 Nacos 账号**，
+从现有受控 secret/环境配置传入 `NACOS_ADDR/NACOS_NAMESPACE/NACOS_USERNAME/NACOS_PASSWORD`（及 group/data ID override），
+不要把凭据写到命令历史、PR、终端输出或日志。临时容器仅需能访问授权 Nacos HTTP/gRPC 端口，
+不要连接生产应用的 volume、发布端口、复用运行中容器或调用 `start.sh`。
+
+以 form 镜像的 RPC 预检为例（下列均为占位名称/路径，由部署负责人从既有受控环境选择）：
+
+```sh
+docker run --rm --network <仅允许访问Nacos的授权网络> \
+  --env-file <受限只读环境文件> --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+  --entrypoint /MuxiFresh-Be-2.0/form/form-rpc <候选镜像>@<digest> --check-config
+```
+
+| 镜像目录 `/MuxiFresh-Be-2.0/<目录>` | 需分别预检的二进制 |
+| --- | --- |
+| form | form-api、form-rpc |
+| gateway | gateway |
+| intro | intro-api、intro-rpc |
+| review | review |
+| schedule | schedule-api、schedule-rpc |
+| task | task、assignment、submission、comment |
+| user | user-api、user-rpc |
+| userauth | user-auth、accountCenter |
+
+正常分别得到 16 个成功退出，若任一失败，只记录其服务/配置所有者 Data ID/字段及失败类别，
+请配置负责人核对/补齐后重试；未确认前不替换现有容器。此模式证明**当前有效配置契约**而非 Mongo/Redis/SMTP/Etcd
+在线可用性。本文仅在两版本地一次性 Nacos 上执行候选预检验证，未执行上述生产预检，不宣称已验证所有现网值。

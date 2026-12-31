@@ -29,10 +29,13 @@ var dispatchMethods = []string{
 }
 
 func main() {
+	checkConfig := nacos.CheckConfigFlag()
 	flag.Parse()
 
 	var c config.Config
-	nacos.MustLoadService("gateway", &c, &c.Infra)
+	if !nacos.MustLoadServiceForStart(*checkConfig, "gateway", &c, &c.Infra) {
+		return
+	}
 
 	server, err := buildServer(c)
 	if err != nil {

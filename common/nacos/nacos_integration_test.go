@@ -1,9 +1,13 @@
 package nacos
 
 import (
+	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
@@ -36,10 +40,11 @@ func TestNacosIntegration(t *testing.T) {
 	}
 	for _, fixture := range []struct{ dataID, content string }{
 		{"service", "Name: service\nShared: service\n"},
-		{"infra", "Shared: infra\nEtcd:\n  Hosts: [fixture-etcd.invalid:2379]\nRpcAuth:\n  Token: fixture-token\nMiddlewares:\n  Recover: true\n"},
+		{"infra", "Shared: infra\nEtcd:\n  Hosts: [127.0.0.1:1]\nMongoDB:\n  URL: mongodb://127.0.0.1:1\n  DB: fixture_db\nRpcAuth:\n  Token: fixture-token\nMiddlewares:\n  Recover: true\n"},
 		{"valid-api", "Name: fixture-api\nPort: 18080\nTimeout: 0\nMiddlewares:\n  Recover: false\nUserConf:\n  Etcd:\n    Key: fixture.rpc\n"},
 		{"invalid-api", "Name: fixture-api\nPort: 0\nUserConf:\n  Etcd:\n    Key: fixture.rpc\n"},
 		{"malformed-api", "Name: fixture-api\nPort: secret-decode-sentinel\n"},
+		{"form-rpc", "Name: fixture-form-rpc\nListenOn: 127.0.0.1:19091\nEtcd:\n  Key: fixture.form.rpc\n"},
 	} {
 		ok, err := client.PublishConfig(vo.ConfigParam{DataId: fixture.dataID, Group: group, Content: fixture.content})
 		if err != nil || !ok {
@@ -72,6 +77,24 @@ func TestNacosIntegration(t *testing.T) {
 	var malformed contractAPIConfig
 	if err := LoadService("malformed-api", &malformed, &malformed.Infra); err == nil || !strings.Contains(err.Error(), "malformed-api") || strings.Contains(err.Error(), "secret-decode-sentinel") {
 		t.Fatalf("malformed fixture did not fail safely")
+	}
+	// Run an actual candidate binary, not only a synthetic config type.
+	// form-rpc normally ensures MongoDB indexes before starting; the fixture
+	// infra points to local closed ports. Successful --check-config proves
+	// no database setup, service registration or server startup was attempted.
+	binary := filepath.Join(t.TempDir(), "form-rpc")
+	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelBuild()
+	build := exec.CommandContext(buildCtx, "go", "build", "-o", binary, "./app/form/rpc")
+	build.Dir = filepath.Join("..", "..")
+	if err := build.Run(); err != nil {
+		t.Fatalf("build candidate form-rpc: %v", err)
+	}
+	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelCheck()
+	output, err := exec.CommandContext(checkCtx, binary, "--check-config").CombinedOutput()
+	if err != nil || !strings.Contains(string(output), `service "form-rpc" configuration validation passed`) || strings.Contains(string(output), "Starting rpc server") {
+		t.Fatalf("candidate preflight did not exit safely: %v", err)
 	}
 	// Fixture-publishing client is still alive; each short-lived app load
 	// must have removed its separate cache on success and failure.
