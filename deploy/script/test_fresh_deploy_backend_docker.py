@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -46,6 +47,12 @@ class LocalCleanupTests(unittest.TestCase):
                      "opt-in local Docker integration requires existing registry:2 and Go")
 class RealDockerTests(unittest.TestCase):
     def test_digest_batch_and_unready_container_rollback(self):
+        # Use the same PATH-resolved Docker CLI for fixture setup and the local adapter.
+        # The production root-installed adapter remains pinned to /usr/bin/docker.
+        executable = shutil.which("docker")
+        if executable is None:
+            self.skipTest("Docker CLI not found on PATH")
+        executable = os.path.abspath(executable)
         # No external base image or module download: build a static synthetic sleep/exit binary.
         docker("image", "inspect", "registry:2")
         name = "fresh111-it-" + uuid.uuid4().hex[:12]
@@ -114,7 +121,7 @@ class RealDockerTests(unittest.TestCase):
                 make("form", "old")
                 make("auth", "old")
                 docker(*compose_args, "up", "-d", "--pull", "never")
-                adapter = backend.Docker(directory, home=directory)
+                adapter = backend.Docker(directory, executable=executable, home=directory)
                 deployment = backend.Deployment(directory, adapter, sleep=lambda _: time.sleep(0.1),
                                                 free_bytes=lambda: 20 * 1024**3, rollback_namespace=f"{name}-rollback")
                 old = deployment.snapshot("form")
