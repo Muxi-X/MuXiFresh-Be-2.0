@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"MuXiFresh-Be-2.0/common/configvalidate"
 	"MuXiFresh-Be-2.0/common/infra"
 
 	"github.com/zeromicro/go-zero/core/conf"
@@ -202,6 +203,12 @@ func (c *contractAPIConfig) ApplyInfra() {
 	c.Infra.ApplyEtcd(&c.UserConf.Etcd)
 }
 
+func (c *contractAPIConfig) ValidateStartup(v *configvalidate.Validator) {
+	v.REST(c.RestConf)
+	v.RPCClient("UserConf", c.UserConf)
+	v.RpcAuth(c.Infra.RpcAuth)
+}
+
 func TestServiceInfraOverlayAndApplyKeepCurrentContract(t *testing.T) {
 	const serviceDoc = `Name: fixture-api
 Port: 18080
@@ -270,6 +277,6 @@ func TestNonemptyYAMLDoesNotValidateRequiredFields(t *testing.T) {
 	if c.Name != "" || c.Port != 0 || c.UserConf.Etcd.Key != "" {
 		t.Fatal("unknown nonempty mapping unexpectedly filled service fields")
 	}
-	// This is an intentionally documented gap, not an endorsement of
-	// launching with these values. Validation must be a separate migration.
+	// YAML decoding alone remains deliberately nonvalidating; the startup
+	// entrypoint now validates after ApplyInfra (see startup validation tests).
 }

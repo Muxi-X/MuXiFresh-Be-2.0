@@ -2,6 +2,7 @@ package nacos
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -14,6 +15,8 @@ func TestNacosIntegration(t *testing.T) {
 	if os.Getenv("NACOS_INTEGRATION_TEST") != "1" {
 		t.Skip("requires a disposable local Nacos server")
 	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
 	t.Setenv("NACOS_ADDR", "127.0.0.1")
 	t.Setenv("NACOS_NAMESPACE", "")
 	t.Setenv("NACOS_USERNAME", os.Getenv("NACOS_TEST_USERNAME"))
@@ -28,9 +31,15 @@ func TestNacosIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.CloseClient()
+	if st, err := os.Stat(client.cacheDir); err != nil || st.Mode().Perm() != 0700 {
+		t.Fatal("startup cache is not private")
+	}
 	for _, fixture := range []struct{ dataID, content string }{
 		{"service", "Name: service\nShared: service\n"},
-		{"infra", "Shared: infra\n"},
+		{"infra", "Shared: infra\nEtcd:\n  Hosts: [fixture-etcd.invalid:2379]\nRpcAuth:\n  Token: fixture-token\nMiddlewares:\n  Recover: true\n"},
+		{"valid-api", "Name: fixture-api\nPort: 18080\nTimeout: 0\nMiddlewares:\n  Recover: false\nUserConf:\n  Etcd:\n    Key: fixture.rpc\n"},
+		{"invalid-api", "Name: fixture-api\nPort: 0\nUserConf:\n  Etcd:\n    Key: fixture.rpc\n"},
+		{"malformed-api", "Name: fixture-api\nPort: secret-decode-sentinel\n"},
 	} {
 		ok, err := client.PublishConfig(vo.ConfigParam{DataId: fixture.dataID, Group: group, Content: fixture.content})
 		if err != nil || !ok {
@@ -49,4 +58,35 @@ func TestNacosIntegration(t *testing.T) {
 	if err := LoadService("missing", &target); err == nil {
 		t.Fatal("missing remote configuration must fail")
 	}
+	var c contractAPIConfig
+	if err := LoadService("valid-api", &c, &c.Infra); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.UserConf.Etcd.Hosts) != 1 || !c.Middlewares.Recover || c.Timeout != 0 {
+		t.Fatal("real Nacos startup did not preserve overlay and zero/false semantics")
+	}
+	var invalid contractAPIConfig
+	if err := LoadService("invalid-api", &invalid, &invalid.Infra); err == nil || !strings.Contains(err.Error(), "field Port") || !strings.Contains(err.Error(), "invalid-api") {
+		t.Fatalf("missing redacted startup validation: %v", err)
+	}
+	var malformed contractAPIConfig
+	if err := LoadService("malformed-api", &malformed, &malformed.Infra); err == nil || !strings.Contains(err.Error(), "malformed-api") || strings.Contains(err.Error(), "secret-decode-sentinel") {
+		t.Fatalf("malformed fixture did not fail safely")
+	}
+	// Fixture-publishing client is still alive; each short-lived app load
+	// must have removed its separate cache on success and failure.
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "muxi-nacos-startup-") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("startup caches not cleaned up after loads: %d", count)
+	}
+	// Publisher's deferred DeleteConfig operations must precede its close.
 }

@@ -3,13 +3,12 @@ package middleware
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"path"
 	"strings"
 
+	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/config"
 	"github.com/zeromicro/go-zero/core/limit"
 	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
@@ -117,33 +116,7 @@ func clientIP(r *http.Request, trusted []*net.IPNet) string {
 }
 
 func parseTrustedProxyCIDRs(entries []string) ([]*net.IPNet, error) {
-	nets := make([]*net.IPNet, 0, len(entries))
-	for _, entry := range entries {
-		for _, raw := range strings.Split(entry, ",") {
-			cidr := strings.TrimSpace(raw)
-			if cidr == "" {
-				continue
-			}
-			if ip := net.ParseIP(cidr); ip != nil {
-				bits := 128
-				if ip.To4() != nil {
-					ip = ip.To4()
-					bits = 32
-				}
-				nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
-				continue
-			}
-			_, network, err := net.ParseCIDR(cidr)
-			if err != nil {
-				return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", cidr, err)
-			}
-			nets = append(nets, network)
-		}
-	}
-	if len(nets) == 0 {
-		return nil, errors.New("trusted proxy CIDR list is empty")
-	}
-	return nets, nil
+	return config.ParseTrustedProxyCIDRs(entries)
 }
 
 func containsIP(nets []*net.IPNet, ip net.IP) bool {
