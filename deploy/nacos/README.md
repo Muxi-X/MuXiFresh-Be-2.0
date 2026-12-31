@@ -2,7 +2,8 @@
 
 Nacos 中的配置内容统一使用 YAML。所有运行配置自托管在云端 Nacos，仓库内不保存可直接部署的配置模板或运行配置。
 
-各服务及 go-zero 字段的现行配置契约、零值/默认值差异和合成示例见 [CONFIG_CONTRACT.md](CONFIG_CONTRACT.md)。
+各服务及 go-zero 字段的启动配置校验、零值/默认值差异及合成示例见 [CONFIG_CONTRACT.md](CONFIG_CONTRACT.md)。
+Nacos 远端错误、快照/failover 及敏感配置处理策略和两代服务端的真实隔离试验见 [SNAPSHOT_POLICY.md](SNAPSHOT_POLICY.md)。
 
 配置分为两类：
 

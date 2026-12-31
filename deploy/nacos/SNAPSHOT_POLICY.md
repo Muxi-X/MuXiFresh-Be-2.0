@@ -27,9 +27,9 @@ Fresh 的 service/infra 配置包含数据库、Redis、邮件、令牌等敏感
   使用 `os.WriteFile(..., 0666)`，通常 umask 下得到 0644。
   写入失败的错误日志可能包含完整配置内容；不能仅靠
   `LogLevel: warn` 避免泄露。
-* 因此启动加载应使用独立、随机、0700 的临时缓存根目录，
+* 因此本项目的 `common/nacos` 启动加载使用独立、随机、0700 的临时缓存根目录，
   `DisableUseSnapShot: true`，不继承任何历史或人工 failover
-  文件，关闭 client 后清理。SDK logger 是进程全局、首次初始化
+  文件，关闭 client 后清理；不允许 Data ID/group/namespace 含路径分隔符。SDK logger 是进程全局、首次初始化
   生效，不应将其可持久化文件输出指向配置目录；应用只输出
   控制后的服务、data ID、字段及失败类别，不输出原始 SDK
   错误、配置内容或凭据。正常成功/错误均清理；SIGKILL/主机

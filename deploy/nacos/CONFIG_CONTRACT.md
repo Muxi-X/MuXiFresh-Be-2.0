@@ -298,10 +298,12 @@ Gateway 透明代理不变量无需补默认值。此处校验是静态结构及
 
 ### 快照与日志
 
+完整的 SDK v1/v2 与服务端 2.5.2/3.2.0 真实故障矩阵及策略决策见 [SNAPSHOT_POLICY.md](SNAPSHOT_POLICY.md)。
 远端失败始终拒绝启动。v2.3.6 的 `DisableUseSnapShot: true` 仍可能优先读取人工 failover 文件，
 且成功的远端读取仍写入明文快照。为避免旧配置越过 fail-closed，以及长期遗留明文，每次短生命周期
 Nacos 加载使用独立 0700 临时目录，开启 `NotLoadCacheAtStart` 并保留 `DisableUseSnapShot`，
-关闭 SDK client 后清理，初始化失败亦清理；清理失败会安全报告且成功加载不会继续启动。
+确保运行用户的临时目录可写（默认系统临时目录，遵循 `TMPDIR`）。Data ID/group/namespace 不接受路径分隔符，
+避免 SDK 直接拼接缓存文件名逃离私有根目录。关闭 SDK client 后清理，初始化失败亦清理；清理失败会安全报告且成功加载不会继续启动。
 进程崩溃/强杀可能留下仅所属账号可访问的临时目录，未来启动不会复用；运维可按主机/容器生命周期清理
 废弃的 `muxi-nacos-startup-*` 目录，不要删正在工作的临时文件。标准 SDK logger 在本项目启动进程内改为
 固定且去重的警告/错误信号，不记录 SDK 消息（SDK 失败日志可能直接插入配置内容）。应用层另外给出

@@ -64,6 +64,10 @@ func (l *redactedSDKLogger) Close() error                  { return nil }
 var sdkLoggerOnce sync.Once
 
 func newNacosClient() (*startupClient, error) {
+	namespace := os.Getenv("NACOS_NAMESPACE")
+	if !safeCacheComponent(namespace) {
+		return nil, errors.New("Nacos namespace contains an unsafe cache path character (details omitted)")
+	}
 	sdkLoggerOnce.Do(func() { logger.SetLogger(&redactedSDKLogger{output: func(message string) { log.Print(message) }}) })
 	cacheDir, err := os.MkdirTemp("", "muxi-nacos-startup-")
 	if err != nil {
@@ -71,7 +75,7 @@ func newNacosClient() (*startupClient, error) {
 	}
 	serverConfigs := []constant.ServerConfig{{IpAddr: os.Getenv("NACOS_ADDR"), Port: 8848}}
 	clientConfig := constant.ClientConfig{
-		NamespaceId:         os.Getenv("NACOS_NAMESPACE"),
+		NamespaceId:         namespace,
 		Username:            os.Getenv("NACOS_USERNAME"),
 		Password:            os.Getenv("NACOS_PASSWORD"),
 		TimeoutMs:           5000,

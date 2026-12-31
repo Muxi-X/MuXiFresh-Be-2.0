@@ -191,3 +191,22 @@ func TestStartupCacheCreationFailureOmitsDetails(t *testing.T) {
 		t.Fatal("private cache initialization failed without safe error")
 	}
 }
+
+func TestUnsafeCacheIdentifiersNeverGetFetched(t *testing.T) {
+	// Regression for the pinned SDK concatenating DataID@@Group@@Namespace
+	// into a local cache/failover filename without escaping path separators.
+	const sentinel = "fixture/not-a-cache-component"
+	for _, opt := range []LoadOption{
+		{DataId: sentinel, Group: "fixture", Target: &struct{}{}},
+		{DataId: "fixture", Group: sentinel, Target: &struct{}{}},
+	} {
+		err := loadFrom(rejectedGetter{errors.New("unexpected remote fetch")}, opt)
+		if err == nil || !strings.Contains(err.Error(), "unsafe cache path") || strings.Contains(err.Error(), sentinel) {
+			t.Fatal("unsafe cache identifier not rejected before query")
+		}
+	}
+	t.Setenv("NACOS_NAMESPACE", sentinel)
+	if _, err := newNacosClient(); err == nil || !strings.Contains(err.Error(), "unsafe cache path") || strings.Contains(err.Error(), sentinel) {
+		t.Fatal("unsafe namespace not rejected before client init")
+	}
+}

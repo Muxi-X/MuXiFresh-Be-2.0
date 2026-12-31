@@ -82,6 +82,12 @@ func loadFrom(client configGetter, options ...LoadOption) error {
 		if opt.DataId == "" {
 			return fmt.Errorf("nacos data ID must not be empty")
 		}
+		// SDK cache filenames concatenate Data ID/group/namespace literally.
+		// Reject separators before even checking a local failover filename,
+		// so the private cache root cannot be escaped by a malformed ID.
+		if !safeCacheComponent(opt.DataId) || !safeCacheComponent(opt.Group) {
+			return errors.New("Nacos data ID/group contains an unsafe cache path character (details omitted)")
+		}
 		if opt.Target == nil {
 			return fmt.Errorf("target for data ID %q must not be nil", opt.DataId)
 		}
@@ -226,6 +232,10 @@ func MustLoadService(dataID string, serviceTarget StartupConfig, infraTarget ...
 	if err := LoadService(dataID, serviceTarget, infraTarget...); err != nil {
 		panic(err)
 	}
+}
+
+func safeCacheComponent(value string) bool {
+	return !strings.ContainsAny(value, "/\\\x00\r\n")
 }
 
 func valueOrDefault(key, fallback string) string {
