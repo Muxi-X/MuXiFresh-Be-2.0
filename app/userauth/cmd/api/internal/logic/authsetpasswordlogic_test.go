@@ -11,45 +11,6 @@ import (
 	"MuXiFresh-Be-2.0/common/globalKey"
 )
 
-func stubSetPasswordSeams(t *testing.T, verify bool) *[]restoreCall {
-	t.Helper()
-
-	previousVerify := verifySetPasswordCode
-	previousRestore := restoreSetPasswordCode
-	previousSign := signAuthSetPasswordToken
-
-	restores := &[]restoreCall{}
-	verifySetPasswordCode = func(prefix, key, value string) string {
-		if verify {
-			return "test-receipt"
-		}
-		return ""
-	}
-	restoreSetPasswordCode = func(prefix, key, value, receipt string) error {
-		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value, receipt: receipt})
-		return nil
-	}
-	// 默认签发成功，个别用例再覆盖。
-	signAuthSetPasswordToken = func(secretKey string, iat, seconds int64, email string) (string, error) {
-		return "signed-token", nil
-	}
-
-	t.Cleanup(func() {
-		verifySetPasswordCode = previousVerify
-		restoreSetPasswordCode = previousRestore
-		signAuthSetPasswordToken = previousSign
-	})
-
-	return restores
-}
-
-type restoreCall struct {
-	prefix  string
-	key     string
-	value   string
-	receipt string
-}
-
 func newAuthSetPasswordLogic() *AuthSetPasswordLogic {
 	cfg := config.Config{}
 	cfg.JwtAuthChPass.AccessSecret = "chpass-secret"
@@ -58,50 +19,45 @@ func newAuthSetPasswordLogic() *AuthSetPasswordLogic {
 	return NewAuthSetPasswordLogic(context.Background(), &svc.ServiceContext{Config: cfg})
 }
 
-func TestAuthSetPasswordRestoresCodeWhenSigningFails(t *testing.T) {
-	restores := stubSetPasswordSeams(t, true)
+func TestAuthSetPasswordSigningFailureRequiresFreshCode(t *testing.T) {
+	testEmailCodeStore(t)
+	const email = "user@example.com"
+	issueTestCode(t, globalKey.SetPassword, email, "ABCDEF")
+	original := signAuthSetPasswordToken
+	t.Cleanup(func() { signAuthSetPasswordToken = original })
 	signAuthSetPasswordToken = func(secretKey string, iat, seconds int64, email string) (string, error) {
 		return "", errors.New("sign failed")
 	}
-
 	l := newAuthSetPasswordLogic()
-	if _, err := l.AuthSetPassword(&types.AuthSetPasswordReq{Email: "user@example.com", VerifyCode: "ABCDEF"}); err == nil {
-		t.Fatal("expected signing failure to surface as an error")
+	req := &types.AuthSetPasswordReq{Email: email, VerifyCode: "ABCDEF"}
+	if _, err := l.AuthSetPassword(req); err == nil {
+		t.Fatal("expected signing error")
 	}
-
-	if len(*restores) != 1 {
-		t.Fatalf("expected the consumed code to be restored once, got %d", len(*restores))
+	signAuthSetPasswordToken = original
+	if _, err := l.AuthSetPassword(req); err == nil {
+		t.Fatal("spent code must not work")
 	}
-	got := (*restores)[0]
-	if got.prefix != globalKey.SetPassword || got.key != "user@example.com" || got.value != "ABCDEF" || got.receipt != "test-receipt" {
-		t.Fatalf("unexpected restore call: %+v", got)
+	issueTestCode(t, globalKey.SetPassword, email, "NEW123")
+	req.VerifyCode = "NEW123"
+	if resp, err := l.AuthSetPassword(req); err != nil || resp.AuthSetPasswordToken == "" {
+		t.Fatalf("fresh code should succeed: %v", err)
+	}
+	if _, err := l.AuthSetPassword(req); err == nil {
+		t.Fatal("successful code must not be reusable")
 	}
 }
 
-func TestAuthSetPasswordDoesNotRestoreOnSuccess(t *testing.T) {
-	restores := stubSetPasswordSeams(t, true)
-
+func TestAuthSetPasswordRejectsWrongCodeWithoutConsuming(t *testing.T) {
+	testEmailCodeStore(t)
+	const email = "user@example.com"
+	issueTestCode(t, globalKey.SetPassword, email, "ABCDEF")
 	l := newAuthSetPasswordLogic()
-	resp, err := l.AuthSetPassword(&types.AuthSetPasswordReq{Email: "user@example.com", VerifyCode: "ABCDEF"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	req := &types.AuthSetPasswordReq{Email: email, VerifyCode: "WRONG1"}
+	if _, err := l.AuthSetPassword(req); err == nil {
+		t.Fatal("wrong code accepted")
 	}
-	if resp.AuthSetPasswordToken == "" {
-		t.Fatal("expected a non-empty auth set password token")
-	}
-	if len(*restores) != 0 {
-		t.Fatalf("a successful flow must not restore the code, got %d calls", len(*restores))
-	}
-}
-
-func TestAuthSetPasswordRejectsWrongCodeWithoutRestore(t *testing.T) {
-	restores := stubSetPasswordSeams(t, false)
-
-	l := newAuthSetPasswordLogic()
-	if _, err := l.AuthSetPassword(&types.AuthSetPasswordReq{Email: "user@example.com", VerifyCode: "WRONG1"}); err == nil {
-		t.Fatal("expected an invalid code to be rejected")
-	}
-	if len(*restores) != 0 {
-		t.Fatalf("a rejected code must not trigger restore, got %d calls", len(*restores))
+	req.VerifyCode = "ABCDEF"
+	if _, err := l.AuthSetPassword(req); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -47,13 +47,11 @@ func mustSetEmailCode(t *testing.T, prefix, email, value string) string {
 	return generation
 }
 
-func mustConsumeEmailCode(t *testing.T, prefix, email, value string) string {
+func assertConsume(t *testing.T, prefix, email, value string, want bool) {
 	t.Helper()
-	receipt := ConsumeEmailCode(prefix, email, value)
-	if receipt == "" {
-		t.Fatal("expected code to be consumed")
+	if ok, err := ConsumeEmailCode(prefix, email, value); err != nil || ok != want {
+		t.Fatalf("consume: got %v, %v, want %v", ok, err, want)
 	}
-	return receipt
 }
 
 func TestVerifyEmailCodeConsumesOnce(t *testing.T) {
@@ -65,12 +63,8 @@ func TestVerifyEmailCodeConsumesOnce(t *testing.T) {
 	)
 	mustSetEmailCode(t, prefix, email, "ABCDEF")
 
-	if ConsumeEmailCode(prefix, email, "ABCDEF") == "" {
-		t.Fatal("correct code must verify")
-	}
-	if ConsumeEmailCode(prefix, email, "ABCDEF") != "" {
-		t.Fatal("code must not be reusable after a successful verify")
-	}
+	assertConsume(t, prefix, email, "ABCDEF", true)
+	assertConsume(t, prefix, email, "ABCDEF", false)
 }
 
 func TestVerifyEmailCodeConcurrentlyConsumedOnce(t *testing.T) {
@@ -91,7 +85,11 @@ func TestVerifyEmailCodeConcurrentlyConsumedOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			results <- ConsumeEmailCode(prefix, email, "ABCDEF") != ""
+			ok, err := ConsumeEmailCode(prefix, email, "ABCDEF")
+			if err != nil {
+				t.Error(err)
+			}
+			results <- ok
 		}()
 	}
 
@@ -119,21 +117,15 @@ func TestVerifyEmailCodeRejectsWrongValueWithoutConsuming(t *testing.T) {
 	)
 	mustSetEmailCode(t, prefix, email, "ABCDEF")
 
-	if ConsumeEmailCode(prefix, email, "WRONG1") != "" {
-		t.Fatal("wrong code must not verify")
-	}
-	if ConsumeEmailCode(prefix, email, "ABCDEF") == "" {
-		t.Fatal("a wrong attempt must not consume the stored code")
-	}
+	assertConsume(t, prefix, email, "WRONG1", false)
+	assertConsume(t, prefix, email, "ABCDEF", true)
 }
 
 func TestVerifyEmailCodeRejectsEmptyValue(t *testing.T) {
 	withMiniredis(t)
 
 	mustSetEmailCode(t, "register", "user@example.com", "ABCDEF")
-	if ConsumeEmailCode("register", "user@example.com", "") != "" {
-		t.Fatal("empty submitted value must never verify")
-	}
+	assertConsume(t, "register", "user@example.com", "", false)
 }
 
 func TestDelEmailCodeIfMatchKeepsNewerCode(t *testing.T) {
@@ -150,9 +142,7 @@ func TestDelEmailCodeIfMatchKeepsNewerCode(t *testing.T) {
 	if err := DelEmailCodeIfMatch(prefix, email, "OLD123", oldGeneration); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
-	if ConsumeEmailCode(prefix, email, "NEW123") == "" {
-		t.Fatal("rollback of a stale code must not delete the newer code")
-	}
+	assertConsume(t, prefix, email, "NEW123", true)
 }
 
 func TestDelEmailCodeIfMatchRemovesOwnCode(t *testing.T) {
@@ -167,255 +157,62 @@ func TestDelEmailCodeIfMatchRemovesOwnCode(t *testing.T) {
 	if err := DelEmailCodeIfMatch(prefix, email, "OWN123", generation); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
-	if ConsumeEmailCode(prefix, email, "OWN123") != "" {
-		t.Fatal("rollback must delete the code it wrote")
-	}
+	assertConsume(t, prefix, email, "OWN123", false)
 }
 
-func TestRestoreEmailCodeEnablesRetry(t *testing.T) {
-	withMiniredis(t)
-
-	const (
-		prefix = "register"
-		email  = "user@example.com"
-	)
-	mustSetEmailCode(t, prefix, email, "ABCDEF")
-	// 校验会消费掉验证码，模拟随后的业务步骤失败。
-	receipt := mustConsumeEmailCode(t, prefix, email, "ABCDEF")
-	if ConsumeEmailCode(prefix, email, "ABCDEF") != "" {
-		t.Fatal("setup: code should already be consumed")
-	}
-
-	if err := RestoreEmailCode(prefix, email, "ABCDEF", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "ABCDEF") == "" {
-		t.Fatal("restored code must verify, otherwise retry is impossible")
-	}
-}
-
-func TestRestoreEmailCodeKeepsNewerCode(t *testing.T) {
-	withMiniredis(t)
-
-	const (
-		prefix = "register"
-		email  = "user@example.com"
-	)
-	// 用户消费掉旧码后重新获取了新码，恢复旧码不得覆盖它。
-	mustSetEmailCode(t, prefix, email, "OLD123")
-	receipt := mustConsumeEmailCode(t, prefix, email, "OLD123")
-	mustSetEmailCode(t, prefix, email, "NEW123")
-
-	if err := RestoreEmailCode(prefix, email, "OLD123", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "NEW123") == "" {
-		t.Fatal("restore must not clobber a newer code")
-	}
-	if ConsumeEmailCode(prefix, email, "OLD123") != "" {
-		t.Fatal("restore must not revive a superseded code")
-	}
-}
-
-func TestRestoreEmailCodeDoesNotReviveConsumedNewerCode(t *testing.T) {
-	withMiniredis(t)
-
-	const (
-		prefix = "register"
-		email  = "user@example.com"
-	)
-	// 关键交错：旧码 OLD 消费后业务卡住；用户重新取 NEW 并成功消费；
-	// 此时 OLD 的恢复不得把它写回。
-	mustSetEmailCode(t, prefix, email, "OLD123")
-	receipt := mustConsumeEmailCode(t, prefix, email, "OLD123")
-	mustSetEmailCode(t, prefix, email, "NEW123")
-	if ConsumeEmailCode(prefix, email, "NEW123") == "" {
-		t.Fatal("setup: new code should verify once")
-	}
-
-	if err := RestoreEmailCode(prefix, email, "OLD123", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "OLD123") != "" {
-		t.Fatal("a superseded code must never be revived")
-	}
-}
-
-func TestRestoreEmailCodeDoesNotReviveAfterMarkerGone(t *testing.T) {
-	withMiniredis(t)
-
-	const (
-		prefix = "register"
-		email  = "user@example.com"
-	)
-	mustSetEmailCode(t, prefix, email, "OLD123")
-	receipt := mustConsumeEmailCode(t, prefix, email, "OLD123")
-
-	// 已消费标记过期/被清理后，旧码不再允许恢复。
-	if _, err := redisClient.Del(usedCodeKey(prefix, email)); err != nil {
-		t.Fatalf("clear used marker: %v", err)
-	}
-
-	if err := RestoreEmailCode(prefix, email, "OLD123", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "OLD123") != "" {
-		t.Fatal("restore must not revive when the used marker is gone")
-	}
-}
-
-func TestRestoreEmailCodeRestoresTheNewestCode(t *testing.T) {
-	withMiniredis(t)
-
-	const (
-		prefix = "register"
-		email  = "user@example.com"
-	)
-	// OLD 消费后用户重取 NEW 并消费，此时 NEW 的业务步骤同样失败，应恢复 NEW。
-	mustSetEmailCode(t, prefix, email, "OLD123")
-	if ConsumeEmailCode(prefix, email, "OLD123") == "" {
-		t.Fatal("setup: old code should verify once")
-	}
-	mustSetEmailCode(t, prefix, email, "NEW123")
-	receipt := mustConsumeEmailCode(t, prefix, email, "NEW123")
-
-	if err := RestoreEmailCode(prefix, email, "NEW123", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "NEW123") == "" {
-		t.Fatal("restoring the newest consumed code must enable retry")
-	}
-}
-
-func TestSetEmailCodeClearsUsedMarker(t *testing.T) {
-	withMiniredis(t)
-
-	const (
-		prefix = "register"
-		email  = "user@example.com"
-	)
-	mustSetEmailCode(t, prefix, email, "OLD123")
-	receipt := mustConsumeEmailCode(t, prefix, email, "OLD123")
-
-	// 重新发码必须使上一代的已消费标记失效。
-	mustSetEmailCode(t, prefix, email, "NEW123")
-	if err := RestoreEmailCode(prefix, email, "OLD123", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "OLD123") != "" {
-		t.Fatal("a new code must invalidate the previous used marker")
-	}
-}
-
-func TestRestoreEmailCodeKeepsOriginalDeadline(t *testing.T) {
-	server := withMiniredis(t)
-
-	const (
-		prefix = "set_password"
-		email  = "user@example.com"
-	)
-	mustSetEmailCode(t, prefix, email, "ABCDEF")
-
-	// 让码临近过期（总时长 10 分钟，推进 9 分钟，仅剩 1 分钟）。
-	server.FastForward(9 * time.Minute)
-	receipt := mustConsumeEmailCode(t, prefix, email, "ABCDEF")
-	if err := RestoreEmailCode(prefix, email, "ABCDEF", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	secondReceipt := mustConsumeEmailCode(t, prefix, email, "ABCDEF")
-
-	// 越过原始截止时间后，恢复出来的码必须已过期，不能续期存活。
-	server.FastForward(2 * time.Minute)
-	if err := RestoreEmailCode(prefix, email, "ABCDEF", secondReceipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "ABCDEF") != "" {
-		t.Fatal("restored code must not outlive its original deadline")
-	}
-}
-
-func TestRestoreEmailCodeFailsAfterOriginalDeadline(t *testing.T) {
-	server := withMiniredis(t)
-
-	const (
-		prefix = "set_password"
-		email  = "user@example.com"
-	)
-	mustSetEmailCode(t, prefix, email, "ABCDEF")
-	receipt := mustConsumeEmailCode(t, prefix, email, "ABCDEF")
-
-	// 消费后已过原始截止时间，恢复不得复活该码。
-	server.FastForward(11 * time.Minute)
-	if err := RestoreEmailCode(prefix, email, "ABCDEF", receipt); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	if ConsumeEmailCode(prefix, email, "ABCDEF") != "" {
-		t.Fatal("an expired code must never be revived")
-	}
-}
-
-func TestReleaseSendCodeQuotaBindsReservationToken(t *testing.T) {
+func TestQuotaRollingWindow(t *testing.T) {
 	withMiniredis(t)
 	ctx := context.Background()
-	const email = "quota-token@example.com"
-
-	tokens := make([]string, 0, SendCodeQuota)
-	for i := 0; i < SendCodeQuota; i++ {
-		ok, token, err := TakeSendCodeQuota(ctx, email)
-		if err != nil || !ok || token == "" {
-			t.Fatalf("reserve %d failed: ok=%v token=%q err=%v", i+1, ok, token, err)
-		}
-		tokens = append(tokens, token)
-	}
-	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
-		t.Fatalf("expected quota exhausted, ok=%v err=%v", ok, err)
-	}
-	if err := ReleaseSendCodeQuota(ctx, email, tokens[0]); err != nil {
-		t.Fatalf("release: %v", err)
-	}
-	// 重复归还同一预占标识不得额外释放额度。
-	if err := ReleaseSendCodeQuota(ctx, email, tokens[0]); err != nil {
-		t.Fatalf("duplicate release: %v", err)
-	}
-	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || !ok {
-		t.Fatalf("one released slot should be reusable, ok=%v err=%v", ok, err)
-	}
-	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
-		t.Fatalf("duplicate release must not free another slot, ok=%v err=%v", ok, err)
-	}
-}
-
-func TestReleaseSendCodeQuotaOldWindowDoesNotAffectNewWindow(t *testing.T) {
-	withMiniredis(t)
-	ctx := context.Background()
-	const email = "quota-window@example.com"
-
+	const email = "quota@example.com"
 	now := time.Unix(1000, 0)
 	previousNow := quotaNow
 	quotaNow = func() time.Time { return now }
 	t.Cleanup(func() { quotaNow = previousNow })
 
-	oldTokens := make([]string, 0, SendCodeQuota)
 	for i := 0; i < SendCodeQuota; i++ {
-		ok, token, err := TakeSendCodeQuota(ctx, email)
-		if err != nil || !ok {
-			t.Fatalf("old window reserve %d failed: ok=%v err=%v", i+1, ok, err)
+		if ok, err := TakeSendCodeQuota(ctx, email); err != nil || !ok {
+			t.Fatalf("quota %d: %v %v", i, ok, err)
 		}
-		oldTokens = append(oldTokens, token)
+		now = now.Add(time.Second)
 	}
+	if ok, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
+		t.Fatalf("quota must be exhausted: %v %v", ok, err)
+	}
+	now = time.Unix(1000+SendCodeQuotaPeriod, 0)
+	if ok, err := TakeSendCodeQuota(ctx, email); err != nil || !ok {
+		t.Fatalf("oldest slot should expire: %v %v", ok, err)
+	}
+	if ok, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
+		t.Fatalf("only oldest slot should expire: %v %v", ok, err)
+	}
+}
 
-	now = now.Add(time.Duration(SendCodeQuotaPeriod+1) * time.Second)
-	for i := 0; i < SendCodeQuota; i++ {
-		if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || !ok {
-			t.Fatalf("new window reserve %d failed: ok=%v err=%v", i+1, ok, err)
+func TestQuotaConcurrentAdmission(t *testing.T) {
+	withMiniredis(t)
+	const email = "quota@example.com"
+	var wg sync.WaitGroup
+	results := make(chan bool, 20)
+	for i := 0; i < cap(results); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := TakeSendCodeQuota(context.Background(), email)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- ok
+		}()
+	}
+	wg.Wait()
+	close(results)
+	count := 0
+	for ok := range results {
+		if ok {
+			count++
 		}
 	}
-	// 旧窗口的迟到归还不得扣减新窗口计数。
-	if err := ReleaseSendCodeQuota(ctx, email, oldTokens[0]); err != nil {
-		t.Fatalf("late release: %v", err)
-	}
-	if ok, _, err := TakeSendCodeQuota(ctx, email); err != nil || ok {
-		t.Fatalf("late release must not free new window quota, ok=%v err=%v", ok, err)
+	if count != SendCodeQuota {
+		t.Fatalf("admissions = %d, want %d", count, SendCodeQuota)
 	}
 }
 
@@ -476,9 +273,7 @@ func TestIsEmailCodeCurrentDoesNotConsumeOrExtendTTL(t *testing.T) {
 	newGeneration := mustSetEmailCode(t, prefix, email, "new")
 	check("first", first, false)
 	check("new", newGeneration, true)
-	if ConsumeEmailCode(prefix, email, "new") == "" {
-		t.Fatal("current check consumed code")
-	}
+	assertConsume(t, prefix, email, "new", true)
 	check("new", newGeneration, false)
 	expired := mustSetEmailCode(t, prefix, email, "expired")
 	server.FastForward(time.Duration(EmailCodeExpired) * time.Minute)
@@ -514,19 +309,14 @@ func TestEmailRedisDoesNotLogSensitiveCommandArguments(t *testing.T) {
 	if ok, err := IsEmailCodeCurrent(ctx, prefix, mailbox, value, generation); err != nil || !ok {
 		t.Fatalf("check: %v %v", ok, err)
 	}
-	receipt := mustConsumeEmailCode(t, prefix, mailbox, value)
-	if err := RestoreEmailCode(prefix, mailbox, value, receipt); err != nil {
-		t.Fatal(err)
-	}
+	assertConsume(t, prefix, mailbox, value, true)
 	if err := DelEmailCodeIfMatch(prefix, mailbox, value, generation); err != nil {
 		t.Fatal(err)
 	}
-	if ok, token, err := TakeSendCodeQuota(ctx, mailbox); err != nil || !ok {
+	if ok, err := TakeSendCodeQuota(ctx, mailbox); err != nil || !ok {
 		t.Fatalf("quota: %v %v", ok, err)
-	} else if err := ReleaseSendCodeQuota(ctx, mailbox, token); err != nil {
-		t.Fatal(err)
 	}
-	if strings.Contains(output.String(), mailbox) || strings.Contains(output.String(), value) || strings.Contains(output.String(), generation) || strings.Contains(output.String(), receipt) {
+	if strings.Contains(output.String(), mailbox) || strings.Contains(output.String(), value) || strings.Contains(output.String(), generation) {
 		t.Fatal("sensitive Redis arguments were logged")
 	}
 }
@@ -555,77 +345,57 @@ func TestCollidingShortCodeDoesNotMatchPreviousGeneration(t *testing.T) {
 	if storedTTL, generationTTL := server.TTL(prefix+email), server.TTL(generationCodeKey(prefix, email)); storedTTL != generationTTL || storedTTL != 10*time.Minute {
 		t.Fatalf("generation expiry must match code: %v vs %v", storedTTL, generationTTL)
 	}
-	mustConsumeEmailCode(t, prefix, email, value)
+	assertConsume(t, prefix, email, value, true)
 }
 
-func TestRestoreReceiptsAreBoundToExactConsumption(t *testing.T) {
-	for _, resend := range []bool{true, false} {
-		name := "same-generation-retry"
-		if resend {
-			name = "colliding-new-generation"
-		}
-		t.Run(name, func(t *testing.T) {
-			server := withMiniredis(t)
-			const prefix, email, value = "register", "collision@example.com", "SAME01"
-			generation := mustSetEmailCode(t, prefix, email, value)
-			firstReceipt := mustConsumeEmailCode(t, prefix, email, value)
-			if resend {
-				generation = mustSetEmailCode(t, prefix, email, value)
-			} else if err := RestoreEmailCode(prefix, email, value, firstReceipt); err != nil {
-				t.Fatal(err)
-			}
-			server.FastForward(time.Minute)
-			secondReceipt := mustConsumeEmailCode(t, prefix, email, value)
-			if firstReceipt == secondReceipt {
-				t.Fatal("each consumption needs an independent receipt")
-			}
-			markerTTL := server.TTL(usedCodeKey(prefix, email))
-			if err := RestoreEmailCode(prefix, email, value, firstReceipt); err != nil {
-				t.Fatal(err)
-			}
-			if server.Exists(prefix+email) || server.TTL(usedCodeKey(prefix, email)) != markerTTL {
-				t.Fatal("stale restore revived a later consumption or disturbed its deadline")
-			}
-			if err := RestoreEmailCode(prefix, email, "DIFFERENT", secondReceipt); err != nil {
-				t.Fatal(err)
-			}
-			if server.Exists(prefix + email) {
-				t.Fatal("receipt must not restore a different short value")
-			}
-			if err := RestoreEmailCode(prefix, email, value, secondReceipt); err != nil {
-				t.Fatal(err)
-			}
-			if server.TTL(prefix+email) != markerTTL || server.TTL(generationCodeKey(prefix, email)) != markerTTL {
-				t.Fatal("valid restore must preserve original generation and deadline")
-			}
-			if ok, err := IsEmailCodeCurrent(context.Background(), prefix, email, value, generation); err != nil || !ok {
-				t.Fatalf("restore lost generation: %v, %v", ok, err)
-			}
-			mustConsumeEmailCode(t, prefix, email, value)
-		})
-	}
-}
-
-func TestLegacyActiveCodeRemainsConsumableAndRestorable(t *testing.T) {
+func TestLegacyActiveCodeAndMarkerCompatibility(t *testing.T) {
 	server := withMiniredis(t)
 	const prefix, email, value = "register", "legacy@example.com", "ABCDEF"
-	// Before this version the active code was a plain string with a TTL, no
-	// generation metadata. An upgrade must not invalidate it.
+	// A legacy plain-string short code (without generation) still works.
 	if err := server.Set(prefix+email, value); err != nil {
 		t.Fatal(err)
 	}
 	server.SetTTL(prefix+email, time.Minute)
-	receipt := mustConsumeEmailCode(t, prefix, email, value)
-	if err := RestoreEmailCode(prefix, email, value, receipt); err != nil {
+	assertConsume(t, prefix, email, value, true)
+	assertConsume(t, prefix, email, value, false)
+	// A historical consumed marker alone is not a live code.
+	if err := server.Set(legacyUsedCodeKey(prefix, email), "old-receipt:"+value); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := server.Get(prefix + email); err != nil || got != value || server.TTL(prefix+email) != time.Minute {
-		t.Fatal("legacy code or deadline was lost")
+	server.SetTTL(legacyUsedCodeKey(prefix, email), time.Minute)
+	assertConsume(t, prefix, email, value, false)
+	// Issuing a new code invalidates old restore markers, including for rollback.
+	mustSetEmailCode(t, prefix, email, value)
+	if server.Exists(legacyUsedCodeKey(prefix, email)) {
+		t.Fatal("stale restore marker survived issuance")
 	}
-	if server.Exists(generationCodeKey(prefix, email)) {
-		t.Fatal("legacy restoration must not invent a generation")
+	assertConsume(t, prefix, email, value, true)
+	for _, key := range []string{prefix + email, generationCodeKey(prefix, email), legacyUsedCodeKey(prefix, email)} {
+		if server.Exists(key) {
+			t.Fatal("consumption left state behind")
+		}
 	}
-	mustConsumeEmailCode(t, prefix, email, value)
+}
+
+func TestConsumeEmailCodeExpired(t *testing.T) {
+	server := withMiniredis(t)
+	const prefix, email, value = "register", "expired@example.com", "ABCDEF"
+	mustSetEmailCode(t, prefix, email, value)
+	server.FastForward(time.Duration(EmailCodeExpired) * time.Minute)
+	assertConsume(t, prefix, email, value, false)
+}
+
+func TestConsumeEmailCodeStorageError(t *testing.T) {
+	server := withMiniredis(t)
+	const prefix, email, value = "register", "error@example.com", "ABCDEF"
+	mustSetEmailCode(t, prefix, email, value)
+	server.SetError("ERR storage unavailable")
+	if ok, err := ConsumeEmailCode(prefix, email, value); err == nil || ok {
+		t.Fatalf("storage failure must not be mistaken for invalid code: %v %v", ok, err)
+	}
+	if ok, err := TakeSendCodeQuota(context.Background(), email); err == nil || ok {
+		t.Fatalf("quota storage failure must fail closed: %v %v", ok, err)
+	}
 }
 
 func TestConsumeEmailCodeRejectsKeyWithoutExpiry(t *testing.T) {
@@ -634,7 +404,7 @@ func TestConsumeEmailCodeRejectsKeyWithoutExpiry(t *testing.T) {
 	if err := server.Set(prefix+email, value); err != nil {
 		t.Fatal(err)
 	}
-	if ConsumeEmailCode(prefix, email, value) != "" || server.Exists(usedCodeKey(prefix, email)) {
+	if ok, err := ConsumeEmailCode(prefix, email, value); err != nil || ok || server.Exists(legacyUsedCodeKey(prefix, email)) {
 		t.Fatal("an active key without valid expiry must not be consumed")
 	}
 }

@@ -47,7 +47,7 @@ func newSendVerificationCodeLogicWithEnforce(t *testing.T, queue *mailer.Mailer,
 	return NewSendVerificationCodeLogic(context.Background(), svcCtx), server
 }
 
-func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
+func TestSendVerificationCodeRevokesButChargesWhenQueueClosed(t *testing.T) {
 	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, code string, expireMinutes int) error { return nil })
 	queue.Close()
 
@@ -77,11 +77,27 @@ func TestSendVerificationCodeRollsBackWhenQueueClosed(t *testing.T) {
 		t.Fatal("verification code must be rolled back when it cannot be enqueued")
 	}
 	quotaKey := code.SendCodeQuotaPrefix + "user@example.com"
-	if server.Exists(quotaKey) {
-		if v, err := server.Get(quotaKey); err != nil || v != "0" {
-			t.Fatalf("failed enqueue must release send quota, value=%q err=%v", v, err)
+	if n, err := server.ZMembers(quotaKey); err != nil || len(n) != 1 {
+		t.Fatalf("failed enqueue must retain exactly one admitted attempt: %d %v", len(n), err)
+	}
+	if server.Exists("emailgen:" + globalKey.Register + "user@example.com") {
+		t.Fatal("unqueued generation must be removed")
+	}
+	for i := 1; i < code.SendCodeQuota; i++ {
+		_, err := logic.SendVerificationCode(&types.SendEmailCodeReq{
+			Email: "user@example.com", Type: globalKey.Register, ImageID: "img1", VerifyCode: "1234",
+		})
+		if !errors.As(err, &codeErr) || codeErr.GetErrMsg() != wantMsg {
+			t.Fatalf("attempt %d unexpected error: %v", i, err)
 		}
 	}
+	_, err = logic.SendVerificationCode(&types.SendEmailCodeReq{
+		Email: "user@example.com", Type: globalKey.Register, ImageID: "img1", VerifyCode: "1234",
+	})
+	if !errors.As(err, &codeErr) || codeErr.GetErrCode() != xerr.TOO_MANY_REQUESTS_ERROR {
+		t.Fatalf("failed attempts must exhaust quota: %v", err)
+	}
+
 }
 
 func TestSendVerificationCodeQuotaCountsOnlySuccessfulValidation(t *testing.T) {
@@ -303,5 +319,58 @@ func TestSendVerificationCodeSkipsCaptchaWhenNotEnforced(t *testing.T) {
 	}
 	if !server.Exists(globalKey.Register + "legacy@example.com") {
 		t.Fatal("verification code should be stored for legacy request")
+	}
+}
+
+func TestSendVerificationCodeQueueFullRevokesOnlyRejectedCode(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil
+	})
+	l, server := newSendVerificationCodeLogic(t, queue)
+	t.Cleanup(func() { close(release) })
+	send := func(email string) error {
+		_, err := l.SendVerificationCode(&types.SendEmailCodeReq{Email: email, Type: globalKey.Register, ImageID: "img1", VerifyCode: "1234"})
+		return err
+	}
+	if err := send("running@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not start")
+	}
+	if err := send("queued@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := send("rejected@example.com"); err == nil {
+		t.Fatal("expected full queue")
+	}
+	for _, email := range []string{"running@example.com", "queued@example.com"} {
+		if !server.Exists(globalKey.Register + email) {
+			t.Fatalf("unrelated admitted code was revoked: %s", email)
+		}
+	}
+	if server.Exists(globalKey.Register+"rejected@example.com") || server.Exists("emailgen:"+globalKey.Register+"rejected@example.com") {
+		t.Fatal("rejected code remained active")
+	}
+	if members, err := server.ZMembers(code.SendCodeQuotaPrefix + "rejected@example.com"); err != nil || len(members) != 1 {
+		t.Fatalf("attempt not charged: %v %v", members, err)
+	}
+}
+
+func TestSendVerificationCodeInvalidPurposeDoesNotCharge(t *testing.T) {
+	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, value string, expireMinutes int) error { return nil })
+	l, server := newSendVerificationCodeLogic(t, queue)
+	_, err := l.SendVerificationCode(&types.SendEmailCodeReq{Email: "user@example.com", Type: "invalid", ImageID: "img1", VerifyCode: "1234"})
+	if err == nil || server.Exists(code.SendCodeQuotaPrefix+"user@example.com") {
+		t.Fatalf("invalid purpose charged quota: %v", err)
 	}
 }
