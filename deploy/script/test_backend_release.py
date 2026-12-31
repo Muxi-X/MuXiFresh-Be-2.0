@@ -96,7 +96,7 @@ class ReleasePlanTests(unittest.TestCase):
             release.ensure_fresh([run(10), run(11, "failure")], 10, 1, lambda _: jobs(deploy_job()))
 
     def test_global_files_rebuild_all_and_docs_do_not(self):
-        for path in ("common/rpc/foo.go", "go.mod", "go.sum", ".github/workflows/deploy.yaml", "deploy/script/backend_release.py"):
+        for path in ("common/rpc/foo.go", "go.mod", "go.sum", ".github/workflows/deploy.yaml", "deploy/script/backend_release.py", "deploy/script/backend_artifacts.py"):
             self.assertEqual(release.select_services([path]), list(release.SERVICES))
         self.assertEqual(release.select_services(["README.md"]), [])
 
