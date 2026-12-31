@@ -24,7 +24,7 @@ type Conf struct {
 var conf Conf
 
 // 发码尝试配额按邮箱统计，仅在所有参数/图形验证码校验通过后扣减；不因后续失败回补。
-// 共享出口用户的失败尝试只消耗 middleware 的 IP 请求保护，不会挤占正常发码额度。
+// 未通过参数/图形验证码校验时，只受原有 middleware 请求限流约束。
 const (
 	SendCodeQuotaPeriod = 600
 	SendCodeQuota       = 5

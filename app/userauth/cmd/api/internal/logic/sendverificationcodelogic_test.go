@@ -374,3 +374,35 @@ func TestSendVerificationCodeInvalidPurposeDoesNotCharge(t *testing.T) {
 		t.Fatalf("invalid purpose charged quota: %v", err)
 	}
 }
+
+// Fault injection after a successful quota reservation: Redis rejects SETEX
+// with a zero TTL. Production config validation never permits this value.
+func TestSendVerificationCodeStoreFailureRetainsAttempt(t *testing.T) {
+	sent := make(chan struct{}, 1)
+	queue := mailer.NewWithSender(1, 1, func(mailbox, typ, value string, expireMinutes int) error {
+		sent <- struct{}{}
+		return nil
+	})
+	l, server := newSendVerificationCodeLogic(t, queue)
+	before := code.EmailCodeExpired
+	code.EmailCodeExpired = 0
+	t.Cleanup(func() { code.EmailCodeExpired = before })
+	const email = "store-failure@example.com"
+	_, err := l.SendVerificationCode(&types.SendEmailCodeReq{Email: email, Type: globalKey.Register, ImageID: "img1", VerifyCode: "1234"})
+	var codeErr *xerr.CodeError
+	if !errors.As(err, &codeErr) || codeErr.GetErrMsg() != "服务繁忙，请稍后重试" {
+		t.Fatalf("store failure: %v", err)
+	}
+	if members, err := server.ZMembers(code.SendCodeQuotaPrefix + email); err != nil || len(members) != 1 {
+		t.Fatalf("admitted write failure must be charged: %v %v", members, err)
+	}
+	if server.Exists(globalKey.Register+email) || server.Exists("emailgen:"+globalKey.Register+email) {
+		t.Fatal("failed SETEX left a valid code")
+	}
+	queue.Close()
+	select {
+	case <-sent:
+		t.Fatal("write failure enqueued a message")
+	default:
+	}
+}

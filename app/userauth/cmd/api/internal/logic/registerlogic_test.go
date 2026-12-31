@@ -2,12 +2,16 @@ package logic
 
 import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
+	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/pb"
 	"MuXiFresh-Be-2.0/common/ctxData"
 	"MuXiFresh-Be-2.0/common/greet/response"
 	"context"
 	"errors"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/zeromicro/go-zero/core/stores/redis"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+	"net"
 	"strings"
 	"testing"
 
@@ -290,18 +294,38 @@ func TestRegisterDoesNotFallbackOnAmbiguousV2Error(t *testing.T) {
 	}
 }
 
-// Retain known, useful business error messages; the code still stays consumed.
+// Exercise real gRPC error serialization, not a hand-built status string.
+type conflictingAccountServer struct {
+	pb.UnimplementedAccountCenterClientServer
+}
+
+func (conflictingAccountServer) RegisterV2(context.Context, *pb.RegisterDataReq) (*pb.RegisterDataResp, error) {
+	return nil, xerr.NewErrCode(xerr.EMAIL_REGISTERED_ERROR)
+}
+func (conflictingAccountServer) SetEmail(context.Context, *pb.SetEmailReq) (*pb.SetEmailResp, error) {
+	return nil, errors.New("邮箱已被占用")
+}
+
 func TestConsumedCodeBusinessErrorsRemainPublic(t *testing.T) {
 	testEmailCodeStore(t)
 	const email = "user@example.com"
 	issueTestCode(t, globalKey.Register, email, "ABCDEF")
 	issueTestCode(t, globalKey.SetEmail, email, "ABCDEF")
-	client := &fakeAccountCenter{
-		registerErr: status.Error(codes.Unknown, xerr.NewErrCode(xerr.EMAIL_REGISTERED_ERROR).Error()),
-		setEmailErr: status.Error(codes.Unknown, "邮箱已被占用"),
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	pb.RegisterAccountCenterClientServer(server, conflictingAccountServer{})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	conn, err := grpc.NewClient("passthrough:///local-test",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := pb.NewAccountCenterClientClient(conn)
 	ctx := context.WithValue(context.Background(), ctxData.CtxKeyJwtUserID, "507f1f77bcf86cd799439011")
-	_, err := NewRegisterLogic(ctx, registerServiceContext(client)).Register(&types.RegisterReq{Email: email, Password: "pw", VerifyCode: "ABCDEF"})
+	_, err = NewRegisterLogic(ctx, registerServiceContext(client)).Register(&types.RegisterReq{Email: email, Password: "pw", VerifyCode: "ABCDEF"})
 	if response.ErrorMessage(err) != "用户邮箱已经被注册" {
 		t.Fatalf("registration conflict message: %v", err)
 	}

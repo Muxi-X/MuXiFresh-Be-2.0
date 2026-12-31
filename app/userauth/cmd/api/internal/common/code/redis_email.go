@@ -51,10 +51,10 @@ local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local limit = tonumber(ARGV[3])
 local token = ARGV[4]
+redis.call('zremrangebyscore', KEYS[1], '-inf', now - window)
 if redis.call('zscore', KEYS[1], token) then
 	return 1
 end
-redis.call('zremrangebyscore', KEYS[1], '-inf', now - window)
 local current = redis.call('zcard', KEYS[1])
 if current >= limit then
 	return 0

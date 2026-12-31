@@ -79,7 +79,7 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	generation, err := code.SetEmailCode(req.Type, email, randCode)
 	if err != nil {
 		l.Error("store email verification code failed")
-		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "邮件发送繁忙，请稍后重试")
+		return nil, xerr.NewErrCodeMsg(xerr.SERVER_COMMON_ERROR, "服务繁忙，请稍后重试")
 	}
 
 	body := mailer.Message{

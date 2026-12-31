@@ -96,7 +96,7 @@ func TestEmailCodeRealRedisGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertConsume(t, prefix, email, value, false)
-	gen = mustSetEmailCode(t, prefix, email, value)
+	mustSetEmailCode(t, prefix, email, value)
 	if n, err := client.client.Exists(ctx, legacyUsedCodeKey(prefix, email)).Result(); err != nil || n != 0 {
 		t.Fatalf("legacy marker survived: %v %v", n, err)
 	}

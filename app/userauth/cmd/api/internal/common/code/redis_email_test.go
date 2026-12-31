@@ -249,6 +249,24 @@ func TestReserveSendCodeQuotaScriptIsIdempotentForSameToken(t *testing.T) {
 	}
 }
 
+func TestExpiredQuotaTokenDoesNotBypassNewWindow(t *testing.T) {
+	withMiniredis(t)
+	ctx := context.Background()
+	key := SendCodeQuotaPrefix + "expired-token@example.com"
+	const now, window = int64(1000), int64(600000)
+	check := func(at int64, token string, want int64) {
+		t.Helper()
+		got, err := redisClient.EvalCtx(ctx, reserveSendCodeQuotaScript, []string{key}, at, window, 2, token)
+		if err != nil || got != want {
+			t.Fatalf("quota at %d: %v %v, want %d", at, got, err, want)
+		}
+	}
+	check(now, "old", 1)
+	check(now+window-1, "live", 1)
+	check(now+window, "old", 1)
+	check(now+window, "new", 0)
+}
+
 func TestIsEmailCodeCurrentDoesNotConsumeOrExtendTTL(t *testing.T) {
 	server := withMiniredis(t)
 	ctx := context.Background()
