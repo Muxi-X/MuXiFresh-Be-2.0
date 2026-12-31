@@ -34,20 +34,21 @@ func NewAuthSetPasswordLogic(ctx context.Context, svcCtx *svc.ServiceContext) *A
 // package vars so the failure path stays testable without touching Redis.
 var (
 	signAuthSetPasswordToken = getJwtToken
-	verifySetPasswordCode    = code.VerifyEmailCode
+	verifySetPasswordCode    = code.ConsumeEmailCode
 	restoreSetPasswordCode   = code.RestoreEmailCode
 )
 
 func (l *AuthSetPasswordLogic) AuthSetPassword(req *types.AuthSetPasswordReq) (resp *types.AuthSetPasswordResp, err error) {
 
 	email := tool.NormalizeEmail(req.Email)
-	if ok := verifySetPasswordCode(globalKey.SetPassword, email, req.VerifyCode); !ok {
+	receipt := verifySetPasswordCode(globalKey.SetPassword, email, req.VerifyCode)
+	if receipt == "" {
 		return nil, fmt.Errorf("verify code failed")
 	}
 	//gen auth token
 	AuthSetPasswordToken, err := signAuthSetPasswordToken(l.svcCtx.Config.JwtAuthChPass.AccessSecret, time.Now().Unix(), l.svcCtx.Config.JwtAuthChPass.AccessExpire, email)
 	if err != nil {
-		l.restoreCode(email, req.VerifyCode)
+		l.restoreCode(email, req.VerifyCode, receipt)
 		return nil, err
 	}
 	return &types.AuthSetPasswordResp{
@@ -57,8 +58,8 @@ func (l *AuthSetPasswordLogic) AuthSetPassword(req *types.AuthSetPasswordReq) (r
 
 // restoreCode puts the consumed code back when the follow-up step failed, so a
 // retry with the same code still works.
-func (l *AuthSetPasswordLogic) restoreCode(email, verifyCode string) {
-	if err := restoreSetPasswordCode(globalKey.SetPassword, email, verifyCode); err != nil {
+func (l *AuthSetPasswordLogic) restoreCode(email, verifyCode, receipt string) {
+	if err := restoreSetPasswordCode(globalKey.SetPassword, email, verifyCode, receipt); err != nil {
 		l.Errorf("restore set-password code for %s failed: %v", email, err)
 	}
 }

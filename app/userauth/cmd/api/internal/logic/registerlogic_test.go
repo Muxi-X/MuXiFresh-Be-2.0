@@ -131,9 +131,14 @@ func stubRegisterSeams(t *testing.T, verify bool) *[]restoreCall {
 	previousRestore := restoreRegisterCode
 
 	restores := &[]restoreCall{}
-	verifyRegisterCode = func(prefix, key, value string) bool { return verify }
-	restoreRegisterCode = func(prefix, key, value string) error {
-		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value})
+	verifyRegisterCode = func(prefix, key, value string) string {
+		if verify {
+			return "test-receipt"
+		}
+		return ""
+	}
+	restoreRegisterCode = func(prefix, key, value, receipt string) error {
+		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value, receipt: receipt})
 		return nil
 	}
 	t.Cleanup(func() {
@@ -151,9 +156,14 @@ func stubSetEmailSeams(t *testing.T, verify bool) *[]restoreCall {
 	previousRestore := restoreSetEmailCode
 
 	restores := &[]restoreCall{}
-	verifySetEmailCode = func(prefix, key, value string) bool { return verify }
-	restoreSetEmailCode = func(prefix, key, value string) error {
-		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value})
+	verifySetEmailCode = func(prefix, key, value string) string {
+		if verify {
+			return "test-receipt"
+		}
+		return ""
+	}
+	restoreSetEmailCode = func(prefix, key, value, receipt string) error {
+		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value, receipt: receipt})
 		return nil
 	}
 	t.Cleanup(func() {
@@ -182,7 +192,7 @@ func TestRegisterRestoresCodeWhenRPCFailsThenRetries(t *testing.T) {
 	if _, err := l.Register(req); err == nil {
 		t.Fatal("expected the RPC failure to surface as an error")
 	}
-	if len(*restores) != 1 || (*restores)[0] != (restoreCall{prefix: globalKey.Register, key: "user@example.com", value: "ABCDEF"}) {
+	if len(*restores) != 1 || (*restores)[0] != (restoreCall{prefix: globalKey.Register, key: "user@example.com", value: "ABCDEF", receipt: "test-receipt"}) {
 		t.Fatalf("expected the code to be restored once, got %v", *restores)
 	}
 
@@ -207,7 +217,7 @@ func TestSetEmailRestoresCodeWhenRPCFailsThenRetries(t *testing.T) {
 	if _, err := l.SetEmail(req); err == nil {
 		t.Fatal("expected the RPC failure to surface as an error")
 	}
-	if len(*restores) != 1 || (*restores)[0] != (restoreCall{prefix: globalKey.SetEmail, key: "user@example.com", value: "ABCDEF"}) {
+	if len(*restores) != 1 || (*restores)[0] != (restoreCall{prefix: globalKey.SetEmail, key: "user@example.com", value: "ABCDEF", receipt: "test-receipt"}) {
 		t.Fatalf("expected the code to be restored once, got %v", *restores)
 	}
 

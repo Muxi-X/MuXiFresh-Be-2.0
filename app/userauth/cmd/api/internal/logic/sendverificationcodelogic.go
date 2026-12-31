@@ -70,7 +70,8 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 	// Generate and persist the code synchronously so that a successful response
 	// guarantees the code can be verified, independent of email delivery.
 	randCode := tool.RandStringBytes(6)
-	if err = code.SetEmailCode(req.Type, email, randCode); err != nil {
+	generation, err := code.SetEmailCode(req.Type, email, randCode)
+	if err != nil {
 		l.releaseQuota(email, quotaToken)
 		return nil, err
 	}
@@ -79,11 +80,12 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 		Email:         email,
 		Type:          req.Type,
 		RandCode:      randCode,
+		Generation:    generation,
 		ExpireMinutes: code.EmailCodeExpired,
 	}
 
 	if err = l.svcCtx.Mailer.EnqueueContext(l.ctx, body); err != nil {
-		l.rollback(email, req.Type, randCode)
+		l.rollback(email, req.Type, randCode, generation)
 		l.releaseQuota(email, quotaToken)
 		// 队列满/已关闭是运维状态而非用户输入问题，日志记细节，
 		// 返回给前端的是稳定文案，避免把队列实现泄露成提示语。
@@ -96,9 +98,9 @@ func (l *SendVerificationCodeLogic) SendVerificationCode(req *types.SendEmailCod
 
 // rollback removes the freshly stored code when it can no longer be delivered,
 // so users are not left with a valid code they will never receive. It only
-// deletes its own value, never a newer code written by a concurrent resend.
-func (l *SendVerificationCodeLogic) rollback(email, codeType, randCode string) {
-	if err := code.DelEmailCodeIfMatch(codeType, email, randCode); err != nil {
+// deletes its own generation, even if a concurrent resend has the same value.
+func (l *SendVerificationCodeLogic) rollback(email, codeType, randCode, generation string) {
+	if err := code.DelEmailCodeIfMatch(codeType, email, randCode, generation); err != nil {
 		l.Errorf("rollback verification code for %s failed: %v", email, err)
 	}
 }

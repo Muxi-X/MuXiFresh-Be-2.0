@@ -19,9 +19,14 @@ func stubSetPasswordSeams(t *testing.T, verify bool) *[]restoreCall {
 	previousSign := signAuthSetPasswordToken
 
 	restores := &[]restoreCall{}
-	verifySetPasswordCode = func(prefix, key, value string) bool { return verify }
-	restoreSetPasswordCode = func(prefix, key, value string) error {
-		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value})
+	verifySetPasswordCode = func(prefix, key, value string) string {
+		if verify {
+			return "test-receipt"
+		}
+		return ""
+	}
+	restoreSetPasswordCode = func(prefix, key, value, receipt string) error {
+		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value, receipt: receipt})
 		return nil
 	}
 	// 默认签发成功，个别用例再覆盖。
@@ -39,9 +44,10 @@ func stubSetPasswordSeams(t *testing.T, verify bool) *[]restoreCall {
 }
 
 type restoreCall struct {
-	prefix string
-	key    string
-	value  string
+	prefix  string
+	key     string
+	value   string
+	receipt string
 }
 
 func newAuthSetPasswordLogic() *AuthSetPasswordLogic {
@@ -67,7 +73,7 @@ func TestAuthSetPasswordRestoresCodeWhenSigningFails(t *testing.T) {
 		t.Fatalf("expected the consumed code to be restored once, got %d", len(*restores))
 	}
 	got := (*restores)[0]
-	if got.prefix != globalKey.SetPassword || got.key != "user@example.com" || got.value != "ABCDEF" {
+	if got.prefix != globalKey.SetPassword || got.key != "user@example.com" || got.value != "ABCDEF" || got.receipt != "test-receipt" {
 		t.Fatalf("unexpected restore call: %+v", got)
 	}
 }

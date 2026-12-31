@@ -1,6 +1,7 @@
 # 木犀招新系统 v2
 
 Nacos 的服务配置与基础设施配置约定见 [deploy/nacos/README.md](deploy/nacos/README.md)。
+邮箱验证码状态机、部署兼容和后续简化决策见 [docs/verification-code-lifecycle.md](docs/verification-code-lifecycle.md)。
 
 基于 `go-zero` 的木犀招新系统后端仓库
 
