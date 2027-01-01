@@ -1,15 +1,14 @@
 package logic
 
 import (
-	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/accountcenterclient"
 	"MuXiFresh-Be-2.0/common/ctxData"
 	"MuXiFresh-Be-2.0/common/globalKey"
 	"MuXiFresh-Be-2.0/common/tool"
 	"MuXiFresh-Be-2.0/common/xerr"
 	"context"
-	"fmt"
 	"github.com/golang-jwt/jwt/v4"
+	"google.golang.org/grpc/status"
 	"time"
 
 	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/svc"
@@ -32,12 +31,6 @@ func NewRegisterLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Register
 	}
 }
 
-// Overridable seams so the failure/restore path stays testable without Redis.
-var (
-	verifyRegisterCode  = code.ConsumeEmailCode
-	restoreRegisterCode = code.RestoreEmailCode
-)
-
 func (l *RegisterLogic) Register(req *types.RegisterReq) (resp *types.RegisterResp, err error) {
 	email, err := tool.ValidateEmail(req.Email)
 	if err != nil {
@@ -46,10 +39,8 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (resp *types.RegisterRe
 	if tool.PasswordTooLong(req.Password) {
 		return nil, xerr.NewErrCodeMsg(xerr.REUQEST_PARAM_ERROR, "密码长度不能超过72字节")
 	}
-	//verify code
-	receipt := verifyRegisterCode(globalKey.Register, email, req.VerifyCode)
-	if receipt == "" {
-		return nil, fmt.Errorf("verify code failed")
+	if err := consumeVerificationCode(globalKey.Register, email, req.VerifyCode); err != nil {
+		return nil, err
 	}
 
 	//写入数据库
@@ -68,26 +59,23 @@ func (l *RegisterLogic) Register(req *types.RegisterReq) (resp *types.RegisterRe
 		registerDataResp, err = legacyRegister()
 	}
 	if err != nil {
-		l.restoreCode(email, req.VerifyCode, receipt)
-		return nil, err
+		// An ambiguous RPC failure may follow a successful database commit.
+		if status.Convert(err).Message() == xerr.NewErrCode(xerr.EMAIL_REGISTERED_ERROR).Error() {
+			return nil, err
+		}
+		l.Errorf("register RPC failed: %s", status.Code(err))
+		return nil, xerr.NewErrMsg("注册结果未确认，请先尝试登录，未注册请重新获取验证码")
 	}
 	//gen token
 	tokenStr, err := l.getJwtToken(l.svcCtx.Config.JwtAuth.AccessSecret, time.Now().Unix(), l.svcCtx.Config.JwtAuth.AccessExpire, registerDataResp.ID)
 	if err != nil {
-		return nil, err
+		l.Error("register token signing failed")
+		return nil, xerr.NewErrMsg("注册已完成，请尝试登录")
 	}
 
 	return &types.RegisterResp{
 		Token: tokenStr,
 	}, nil
-}
-
-// restoreCode puts the consumed code back when the follow-up step failed, so a
-// retry with the same code still works.
-func (l *RegisterLogic) restoreCode(email, verifyCode, receipt string) {
-	if err := restoreRegisterCode(globalKey.Register, email, verifyCode, receipt); err != nil {
-		l.Errorf("restore register code for %s failed: %v", email, err)
-	}
 }
 
 // @secretKey: JWT 加解密密钥

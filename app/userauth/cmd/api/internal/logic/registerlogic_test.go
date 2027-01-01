@@ -1,8 +1,18 @@
 package logic
 
 import (
+	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
+	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/pb"
+	"MuXiFresh-Be-2.0/common/ctxData"
+	"MuXiFresh-Be-2.0/common/greet/response"
 	"context"
 	"errors"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/zeromicro/go-zero/core/stores/redis"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+	"net"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -14,6 +24,7 @@ import (
 	"MuXiFresh-Be-2.0/app/userauth/cmd/rpc/accountCenter/accountcenterclient"
 	"MuXiFresh-Be-2.0/common/globalKey"
 	"MuXiFresh-Be-2.0/common/tool"
+	"MuXiFresh-Be-2.0/common/xerr"
 
 	"google.golang.org/grpc"
 )
@@ -124,54 +135,21 @@ func (f *fakeAccountCenter) SetEmail(context.Context, *accountcenterclient.SetEm
 	return &accountcenterclient.SetEmailResp{Flag: true}, nil
 }
 
-func stubRegisterSeams(t *testing.T, verify bool) *[]restoreCall {
+// Use the actual Redis scripts instead of stubbing consumption/restoration.
+func testEmailCodeStore(t *testing.T) *miniredis.Miniredis {
 	t.Helper()
-
-	previousVerify := verifyRegisterCode
-	previousRestore := restoreRegisterCode
-
-	restores := &[]restoreCall{}
-	verifyRegisterCode = func(prefix, key, value string) string {
-		if verify {
-			return "test-receipt"
-		}
-		return ""
-	}
-	restoreRegisterCode = func(prefix, key, value, receipt string) error {
-		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value, receipt: receipt})
-		return nil
-	}
-	t.Cleanup(func() {
-		verifyRegisterCode = previousVerify
-		restoreRegisterCode = previousRestore
-	})
-
-	return restores
+	server := miniredis.RunT(t)
+	code.Load(config.Config{EmailCodeExpired: 10, CaptchaConf: &config.CaptchaConf{}},
+		redis.MustNewRedis(redis.RedisConf{Host: server.Addr(), Type: "node"}))
+	t.Cleanup(code.CloseEmailRedis)
+	return server
 }
 
-func stubSetEmailSeams(t *testing.T, verify bool) *[]restoreCall {
+func issueTestCode(t *testing.T, prefix, email, value string) {
 	t.Helper()
-
-	previousVerify := verifySetEmailCode
-	previousRestore := restoreSetEmailCode
-
-	restores := &[]restoreCall{}
-	verifySetEmailCode = func(prefix, key, value string) string {
-		if verify {
-			return "test-receipt"
-		}
-		return ""
+	if _, err := code.SetEmailCode(prefix, email, value); err != nil {
+		t.Fatal(err)
 	}
-	restoreSetEmailCode = func(prefix, key, value, receipt string) error {
-		*restores = append(*restores, restoreCall{prefix: prefix, key: key, value: value, receipt: receipt})
-		return nil
-	}
-	t.Cleanup(func() {
-		verifySetEmailCode = previousVerify
-		restoreSetEmailCode = previousRestore
-	})
-
-	return restores
 }
 
 func registerServiceContext(client accountcenterclient.AccountCenterClient) *svc.ServiceContext {
@@ -182,56 +160,96 @@ func registerServiceContext(client accountcenterclient.AccountCenterClient) *svc
 	return &svc.ServiceContext{Config: cfg, AccountCenterClient: client}
 }
 
-func TestRegisterRestoresCodeWhenRPCFailsThenRetries(t *testing.T) {
-	restores := stubRegisterSeams(t, true)
-
+func TestRegisterFailureRequiresFreshCode(t *testing.T) {
+	testEmailCodeStore(t)
+	const email = "user@example.com"
+	issueTestCode(t, globalKey.Register, email, "ABCDEF")
 	client := &fakeAccountCenter{registerErr: errors.New("register rpc failed")}
 	l := NewRegisterLogic(context.Background(), registerServiceContext(client))
-
-	req := &types.RegisterReq{Email: "user@example.com", Password: "pw", VerifyCode: "ABCDEF"}
-	if _, err := l.Register(req); err == nil {
-		t.Fatal("expected the RPC failure to surface as an error")
+	req := &types.RegisterReq{Email: email, Password: "pw", VerifyCode: "ABCDEF"}
+	if _, err := l.Register(req); response.ErrorMessage(err) != "注册结果未确认，请先尝试登录，未注册请重新获取验证码" {
+		t.Fatalf("expected safe recovery guidance: %v", err)
 	}
-	if len(*restores) != 1 || (*restores)[0] != (restoreCall{prefix: globalKey.Register, key: "user@example.com", value: "ABCDEF", receipt: "test-receipt"}) {
-		t.Fatalf("expected the code to be restored once, got %v", *restores)
-	}
-
-	// 修复后重试：同一个码应当能再次走通完整流程。这里 verify/restore 均被 stub，
-	// 只验证「失败后仍能再次到达 RPC」；验证码恢复后真实可用由 code 包测试覆盖。
 	client.registerErr = nil
-	if _, err := l.Register(req); err != nil {
-		t.Fatalf("retry with the same code must succeed, got %v", err)
+	if _, err := l.Register(req); err == nil || client.registered != 1 {
+		t.Fatalf("spent code reached the RPC: %v (%d calls)", err, client.registered)
 	}
-	if client.registered != 2 {
-		t.Fatalf("expected the retry to reach the RPC, got %d calls", client.registered)
+	issueTestCode(t, globalKey.Register, email, "NEW123")
+	req.VerifyCode = "NEW123"
+	if _, err := l.Register(req); err != nil || client.registered != 2 {
+		t.Fatalf("fresh code should succeed: %v (%d calls)", err, client.registered)
 	}
 }
 
-func TestSetEmailRestoresCodeWhenRPCFailsThenRetries(t *testing.T) {
-	restores := stubSetEmailSeams(t, true)
-
+func TestSetEmailFailureRequiresFreshCode(t *testing.T) {
+	testEmailCodeStore(t)
+	const email = "user@example.com"
+	issueTestCode(t, globalKey.SetEmail, email, "ABCDEF")
 	client := &fakeAccountCenter{setEmailErr: errors.New("set email rpc failed")}
-	l := NewSetEmailLogic(context.Background(), registerServiceContext(client))
-
-	req := &types.SetEmailReq{Email: "user@example.com", VerifyCode: "ABCDEF"}
-	if _, err := l.SetEmail(req); err == nil {
-		t.Fatal("expected the RPC failure to surface as an error")
+	ctx := context.WithValue(context.Background(), ctxData.CtxKeyJwtUserID, "507f1f77bcf86cd799439011")
+	l := NewSetEmailLogic(ctx, registerServiceContext(client))
+	req := &types.SetEmailReq{Email: email, VerifyCode: "ABCDEF"}
+	if _, err := l.SetEmail(req); response.ErrorMessage(err) != "操作结果未确认，请检查当前绑定邮箱，必要时重新获取验证码" {
+		t.Fatalf("expected safe recovery guidance: %v", err)
 	}
-	if len(*restores) != 1 || (*restores)[0] != (restoreCall{prefix: globalKey.SetEmail, key: "user@example.com", value: "ABCDEF", receipt: "test-receipt"}) {
-		t.Fatalf("expected the code to be restored once, got %v", *restores)
-	}
-
 	client.setEmailErr = nil
-	if _, err := l.SetEmail(req); err != nil {
-		t.Fatalf("retry with the same code must succeed, got %v", err)
+	if _, err := l.SetEmail(req); err == nil || client.setEmail != 1 {
+		t.Fatalf("spent code reached the RPC: %v (%d calls)", err, client.setEmail)
 	}
-	if client.setEmail != 2 {
-		t.Fatalf("expected the retry to reach the RPC, got %d calls", client.setEmail)
+	issueTestCode(t, globalKey.SetEmail, email, "NEW123")
+	req.VerifyCode = "NEW123"
+	if _, err := l.SetEmail(req); err != nil || client.setEmail != 2 {
+		t.Fatalf("fresh code should succeed: %v (%d calls)", err, client.setEmail)
+	}
+}
+
+func TestInvalidInputsDoNotConsumeCode(t *testing.T) {
+	testEmailCodeStore(t)
+	const email = "user@example.com"
+	client := &fakeAccountCenter{}
+	ctx := context.Background()
+	issueTestCode(t, globalKey.Register, email, "ABCDEF")
+	l := NewRegisterLogic(ctx, registerServiceContext(client))
+	if _, err := l.Register(&types.RegisterReq{Email: email, Password: strings.Repeat("p", 73), VerifyCode: "ABCDEF"}); err == nil || client.registered != 0 {
+		t.Fatalf("invalid password reached RPC: %v", err)
+	}
+	if _, err := l.Register(&types.RegisterReq{Email: email, Password: "pw", VerifyCode: "ABCDEF"}); err != nil {
+		t.Fatal(err)
+	}
+
+	issueTestCode(t, globalKey.SetEmail, email, "ABCDEF")
+	set := NewSetEmailLogic(ctx, registerServiceContext(client))
+	req := &types.SetEmailReq{Email: email, VerifyCode: "ABCDEF"}
+	if _, err := set.SetEmail(req); err == nil || client.setEmail != 0 {
+		t.Fatalf("missing identity reached RPC: %v", err)
+	}
+	set = NewSetEmailLogic(context.WithValue(ctx, ctxData.CtxKeyJwtUserID, "507f1f77bcf86cd799439011"), registerServiceContext(client))
+	if _, err := set.SetEmail(req); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegisterStorageFailureDoesNotReachRPC(t *testing.T) {
+	server := testEmailCodeStore(t)
+	const email = "user@example.com"
+	issueTestCode(t, globalKey.Register, email, "ABCDEF")
+	client := &fakeAccountCenter{}
+	l := NewRegisterLogic(context.Background(), registerServiceContext(client))
+	req := &types.RegisterReq{Email: email, Password: "pw", VerifyCode: "ABCDEF"}
+	server.SetError("ERR storage unavailable")
+	if _, err := l.Register(req); response.ErrorMessage(err) != "验证服务繁忙，请稍后重试" || client.registered != 0 {
+		t.Fatalf("storage failure reached RPC or returned wrong error: %v", err)
+	}
+	server.SetError("")
+	if _, err := l.Register(req); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestRegisterUsesV2AndFallsBackToLegacyMD5(t *testing.T) {
-	restores := stubRegisterSeams(t, true)
+	testEmailCodeStore(t)
+	issueTestCode(t, globalKey.Register, "v2@example.com", "ABCDEF")
+	issueTestCode(t, globalKey.Register, "old@example.com", "ABCDEF")
 
 	client := &fakeAccountCenter{}
 	l := NewRegisterLogic(context.Background(), registerServiceContext(client))
@@ -254,26 +272,70 @@ func TestRegisterUsesV2AndFallsBackToLegacyMD5(t *testing.T) {
 	if client.lastLegacyRegister != tool.EncryptedPasswordMD5("pw") {
 		t.Fatalf("legacy Register must receive MD5 digest, got %q", client.lastLegacyRegister)
 	}
-	if len(*restores) != 0 {
-		t.Fatalf("successful fallback must not restore code")
-	}
 }
 
 func TestRegisterDoesNotFallbackOnAmbiguousV2Error(t *testing.T) {
-	for _, code := range []codes.Code{codes.DeadlineExceeded, codes.DataLoss, codes.Unavailable} {
-		t.Run(code.String(), func(t *testing.T) {
-			restores := stubRegisterSeams(t, true)
-			client := &fakeAccountCenter{registerV2Err: status.Error(code, "ambiguous failure")}
+	for _, rpcCode := range []codes.Code{codes.DeadlineExceeded, codes.DataLoss, codes.Unavailable} {
+		t.Run(rpcCode.String(), func(t *testing.T) {
+			testEmailCodeStore(t)
+			issueTestCode(t, globalKey.Register, "ambiguous@example.com", "ABCDEF")
+			client := &fakeAccountCenter{registerV2Err: status.Error(rpcCode, "ambiguous failure")}
 			l := NewRegisterLogic(context.Background(), registerServiceContext(client))
 			if _, err := l.Register(&types.RegisterReq{Email: "ambiguous@example.com", Password: "pw", VerifyCode: "ABCDEF"}); err == nil {
 				t.Fatal("expected ambiguous RegisterV2 error to surface")
 			}
 			if client.legacyRegistered != 0 {
-				t.Fatalf("must not fallback to legacy Register on %s, calls=%d", code, client.legacyRegistered)
+				t.Fatalf("must not fallback to legacy Register on %s, calls=%d", rpcCode, client.legacyRegistered)
 			}
-			if len(*restores) != 1 {
-				t.Fatalf("failed register must restore verification code")
+			if ok, err := code.ConsumeEmailCode(globalKey.Register, "ambiguous@example.com", "ABCDEF"); err != nil || ok {
+				t.Fatalf("ambiguous failure left an active code: %v, %v", ok, err)
 			}
 		})
+	}
+}
+
+// Exercise real gRPC error serialization, not a hand-built status string.
+type conflictingAccountServer struct {
+	pb.UnimplementedAccountCenterClientServer
+}
+
+func (conflictingAccountServer) RegisterV2(context.Context, *pb.RegisterDataReq) (*pb.RegisterDataResp, error) {
+	return nil, xerr.NewErrCode(xerr.EMAIL_REGISTERED_ERROR)
+}
+func (conflictingAccountServer) SetEmail(context.Context, *pb.SetEmailReq) (*pb.SetEmailResp, error) {
+	return nil, errors.New("邮箱已被占用")
+}
+
+func TestConsumedCodeBusinessErrorsRemainPublic(t *testing.T) {
+	testEmailCodeStore(t)
+	const email = "user@example.com"
+	issueTestCode(t, globalKey.Register, email, "ABCDEF")
+	issueTestCode(t, globalKey.SetEmail, email, "ABCDEF")
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	pb.RegisterAccountCenterClientServer(server, conflictingAccountServer{})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	conn, err := grpc.NewClient("passthrough:///local-test",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := pb.NewAccountCenterClientClient(conn)
+	ctx := context.WithValue(context.Background(), ctxData.CtxKeyJwtUserID, "507f1f77bcf86cd799439011")
+	_, err = NewRegisterLogic(ctx, registerServiceContext(client)).Register(&types.RegisterReq{Email: email, Password: "pw", VerifyCode: "ABCDEF"})
+	if response.ErrorMessage(err) != "用户邮箱已经被注册" {
+		t.Fatalf("registration conflict message: %v", err)
+	}
+	_, err = NewSetEmailLogic(ctx, registerServiceContext(client)).SetEmail(&types.SetEmailReq{Email: email, VerifyCode: "ABCDEF"})
+	if response.ErrorMessage(err) != "邮箱已被占用" {
+		t.Fatalf("email conflict message: %v", err)
+	}
+	for _, prefix := range []string{globalKey.Register, globalKey.SetEmail} {
+		if ok, err := code.ConsumeEmailCode(prefix, email, "ABCDEF"); err != nil || ok {
+			t.Fatalf("conflict restored code: %v %v", ok, err)
+		}
 	}
 }

@@ -1,12 +1,11 @@
 package logic
 
 import (
-	"MuXiFresh-Be-2.0/app/userauth/cmd/api/internal/common/code"
 	"MuXiFresh-Be-2.0/common/ctxData"
 	"MuXiFresh-Be-2.0/common/globalKey"
 	"MuXiFresh-Be-2.0/common/tool"
+	"MuXiFresh-Be-2.0/common/xerr"
 	"context"
-	"fmt"
 	"github.com/golang-jwt/jwt/v4"
 	"time"
 
@@ -30,38 +29,27 @@ func NewAuthSetPasswordLogic(ctx context.Context, svcCtx *svc.ServiceContext) *A
 	}
 }
 
-// Overridable seams: the token signing and the code store are wired through
-// package vars so the failure path stays testable without touching Redis.
-var (
-	signAuthSetPasswordToken = getJwtToken
-	verifySetPasswordCode    = code.ConsumeEmailCode
-	restoreSetPasswordCode   = code.RestoreEmailCode
-)
+// Allow tests to simulate a token signing failure.
+var signAuthSetPasswordToken = getJwtToken
 
 func (l *AuthSetPasswordLogic) AuthSetPassword(req *types.AuthSetPasswordReq) (resp *types.AuthSetPasswordResp, err error) {
 
-	email := tool.NormalizeEmail(req.Email)
-	receipt := verifySetPasswordCode(globalKey.SetPassword, email, req.VerifyCode)
-	if receipt == "" {
-		return nil, fmt.Errorf("verify code failed")
+	email, err := tool.ValidateEmail(req.Email)
+	if err != nil {
+		return nil, err
+	}
+	if err := consumeVerificationCode(globalKey.SetPassword, email, req.VerifyCode); err != nil {
+		return nil, err
 	}
 	//gen auth token
 	AuthSetPasswordToken, err := signAuthSetPasswordToken(l.svcCtx.Config.JwtAuthChPass.AccessSecret, time.Now().Unix(), l.svcCtx.Config.JwtAuthChPass.AccessExpire, email)
 	if err != nil {
-		l.restoreCode(email, req.VerifyCode, receipt)
-		return nil, err
+		l.Error("password reset token signing failed")
+		return nil, xerr.NewErrMsg("操作未完成，请重新获取验证码")
 	}
 	return &types.AuthSetPasswordResp{
 		AuthSetPasswordToken: AuthSetPasswordToken,
 	}, nil
-}
-
-// restoreCode puts the consumed code back when the follow-up step failed, so a
-// retry with the same code still works.
-func (l *AuthSetPasswordLogic) restoreCode(email, verifyCode, receipt string) {
-	if err := restoreSetPasswordCode(globalKey.SetPassword, email, verifyCode, receipt); err != nil {
-		l.Errorf("restore set-password code for %s failed: %v", email, err)
-	}
 }
 
 func getJwtToken(secretKey string, iat, seconds int64, email string) (string, error) {

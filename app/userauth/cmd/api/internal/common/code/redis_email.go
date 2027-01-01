@@ -10,43 +10,19 @@ import (
 )
 
 const (
-	// 写入新码时同时清除旧的「已消费标记」：标记绑定最近一次消费回执，
-	// 新一代码写入后旧标记必须失效。
+	// Keep the old short-code format and clear any legacy restore marker.
 	setEmailCodeScript = `
 redis.call('setex', KEYS[1], ARGV[2], ARGV[1])
-redis.call('setex', KEYS[3], ARGV[2], ARGV[3])
-redis.call('del', KEYS[2])
+redis.call('setex', KEYS[2], ARGV[2], ARGV[3])
+redis.call('del', KEYS[3])
 return 1`
 
-	// 校验通过即消费：值相等才删除，并留下「已消费标记」记录该码的剩余有效期
-	// （PTTL），供业务失败时按相同的剩余 TTL 恢复。标记的 TTL 即原始截止时间。
+	// Compare and delete atomically. A valid legacy short-code key without
+	// generation metadata can also be consumed. No receipt or restore state.
 	consumeEmailCodeScript = `
-if redis.call('get', KEYS[1]) == ARGV[1] then
-	local ttl = redis.call('pttl', KEYS[1])
-	if ttl <= 0 then
-		return 0
-	end
-	redis.call('del', KEYS[1])
-	redis.call('psetex', KEYS[2], ttl, ARGV[2] .. ':' .. ARGV[1])
+if redis.call('get', KEYS[1]) == ARGV[1] and redis.call('pttl', KEYS[1]) > 0 then
+	redis.call('del', KEYS[1], KEYS[2], KEYS[3])
 	return 1
-end
-return 0`
-
-	// 恢复本次消费掉的码：仅当「已消费标记」仍是本次回执与短码、且当前没有更新的码时才写回，
-	// 并把标记剩余的 TTL 原样应用给码，使其不晚于原始截止时间；剩余 TTL 已耗尽则
-	// 视为失败，不复活过期码。
-	restoreEmailCodeScript = `
-if redis.call('get', KEYS[2]) == ARGV[2] .. ':' .. ARGV[1] then
-	local ttl = redis.call('pttl', KEYS[2])
-	if ttl <= 0 then
-		redis.call('del', KEYS[2])
-		return 0
-	end
-	if redis.call('exists', KEYS[1]) == 0 then
-		redis.call('psetex', KEYS[1], ttl, ARGV[1])
-		redis.call('del', KEYS[2])
-		return 1
-	end
 end
 return 0`
 
@@ -65,8 +41,8 @@ if redis.call('get', KEYS[1]) == ARGV[1] and redis.call('get', KEYS[2]) == ARGV[
 end
 return 0`
 
-	// 已消费标记的 key 前缀，放在码 key 命名空间之外，避免邮箱中含后缀时撞 key。
-	usedCodeKeyPrefix = "used:"
+	// Legacy restore marker: only cleared for compatibility with the previous version.
+	legacyUsedCodeKeyPrefix = "used:"
 	// 保持原短码 key/value 格式；独立代次 key 与短码同时过期。
 	generationCodeKeyPrefix = "emailgen:"
 
@@ -75,10 +51,10 @@ local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local limit = tonumber(ARGV[3])
 local token = ARGV[4]
+redis.call('zremrangebyscore', KEYS[1], '-inf', now - window)
 if redis.call('zscore', KEYS[1], token) then
 	return 1
 end
-redis.call('zremrangebyscore', KEYS[1], '-inf', now - window)
 local current = redis.call('zcard', KEYS[1])
 if current >= limit then
 	return 0
@@ -86,17 +62,14 @@ end
 redis.call('zadd', KEYS[1], now, token)
 redis.call('pexpire', KEYS[1], window)
 return 1`
-
-	releaseSendCodeQuotaScript = `
-return redis.call('zrem', KEYS[1], ARGV[1])`
 )
 
 func emailCodeTTL() int {
 	return EmailCodeExpired * 60
 }
 
-func usedCodeKey(prefix string, key string) string {
-	return usedCodeKeyPrefix + prefix + key
+func legacyUsedCodeKey(prefix string, key string) string {
+	return legacyUsedCodeKeyPrefix + prefix + key
 }
 
 func generationCodeKey(prefix string, key string) string {
@@ -114,7 +87,7 @@ func SetEmailCode(prefix, key, value string) (string, error) {
 		return "", err
 	}
 	_, err = emailRedisClient.Eval(setEmailCodeScript,
-		[]string{prefix + key, usedCodeKey(prefix, key), generationCodeKey(prefix, key)}, value, emailCodeTTL(), generation)
+		[]string{prefix + key, generationCodeKey(prefix, key), legacyUsedCodeKey(prefix, key)}, value, emailCodeTTL(), generation)
 	return generation, err
 }
 
@@ -148,81 +121,50 @@ func DelEmailCodeIfMatch(prefix, key, value, generation string) error {
 	return err
 }
 
-// RestoreEmailCode restores only the exact consumption attempt that failed, not
-// a later generation or another consumption of the same short code. The receipt
-// is issued server-side by ConsumeEmailCode and is never supplied by a client.
-// The original deadline and generation are preserved.
-func RestoreEmailCode(prefix, key, value, receipt string) error {
-	if receipt == "" {
-		return nil
-	}
-	_, err := emailRedisClient.Eval(restoreEmailCodeScript,
-		[]string{prefix + key, usedCodeKey(prefix, key)}, value, receipt)
-	return err
-}
-
-// ConsumeEmailCode returns a unique receipt on success, or an empty string on
-// rejection/error. Legacy active short-code values remain valid across upgrades;
-// a new receipt is generated for every consumption, including after restoration.
-func ConsumeEmailCode(prefix, key, value string) string {
+// ConsumeEmailCode permanently consumes a matching, unexpired code. Redis
+// errors are distinct from an invalid code; a lost response may mean it was
+// already consumed, so callers must never restore it or continue business work.
+func ConsumeEmailCode(prefix, key, value string) (bool, error) {
 	if value == "" {
-		return ""
+		return false, nil
 	}
-	receipt, err := newRandomToken()
-	if err != nil {
-		return ""
+	if emailRedisClient == nil {
+		return false, errors.New("email code redis not initialized")
 	}
 	matched, err := emailRedisClient.Eval(consumeEmailCodeScript,
-		[]string{prefix + key, usedCodeKey(prefix, key)}, value, receipt)
+		[]string{prefix + key, generationCodeKey(prefix, key), legacyUsedCodeKey(prefix, key)}, value)
 	if err != nil {
-		return ""
+		return false, err
 	}
-	if result, ok := matched.(int64); ok && result == 1 {
-		return receipt
+	result, ok := matched.(int64)
+	if !ok {
+		return false, fmt.Errorf("unexpected email code consumption result type %T", matched)
 	}
-	return ""
+	return result == 1, nil
 }
 
-// TakeSendCodeQuota 原子预占按邮箱统计的实际发码配额；需在校验通过后调用。
-// 返回的预占标识用于失败回滚，避免旧窗口的迟到归还误扣新窗口额度。
-func TakeSendCodeQuota(ctx context.Context, email string) (bool, string, error) {
+// TakeSendCodeQuota counts an admitted send attempt in the existing rolling
+// window. A failed write or enqueue does not refund it. A unique internal
+// member keeps retries of the same Redis command idempotent.
+func TakeSendCodeQuota(ctx context.Context, email string) (bool, error) {
 	if emailRedisClient == nil {
-		return false, "", errors.New("send code quota redis not initialized")
+		return false, errors.New("send code quota redis not initialized")
 	}
 	token, err := newRandomToken()
 	if err != nil {
-		return false, "", err
+		return false, err
 	}
 	reserved, err := emailRedisClient.EvalCtx(ctx, reserveSendCodeQuotaScript,
 		[]string{SendCodeQuotaPrefix + email},
 		quotaNow().UnixMilli(), SendCodeQuotaPeriod*1000, SendCodeQuota, token)
 	if err != nil {
-		// EvalCtx 超时等不确定失败时服务端可能已预占；用独立短上下文按同一 token
-		// 尽力回滚，避免丢失 token 造成配额白占。
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_ = ReleaseSendCodeQuota(cleanupCtx, email, token)
-		cancel()
-		return false, "", err
+		return false, err
 	}
 	result, ok := reserved.(int64)
-	if !ok || result != 1 {
-		return false, "", nil
+	if !ok {
+		return false, fmt.Errorf("unexpected send code quota result type %T", reserved)
 	}
-	return true, token, nil
-}
-
-// ReleaseSendCodeQuota 按预占标识归还一次已扣减的发码配额；仅用于已扣减但发码
-// 失败的回滚路径，重复归还或旧窗口的迟到归还都只会移除已不存在的成员。
-func ReleaseSendCodeQuota(ctx context.Context, email string, token string) error {
-	if emailRedisClient == nil {
-		return errors.New("send code quota redis not initialized")
-	}
-	if token == "" {
-		return errors.New("empty send code quota token")
-	}
-	_, err := emailRedisClient.EvalCtx(ctx, releaseSendCodeQuotaScript,
-		[]string{SendCodeQuotaPrefix + email}, token)
-	return err
+	return result == 1, nil
 }
 
 func newRandomToken() (string, error) {

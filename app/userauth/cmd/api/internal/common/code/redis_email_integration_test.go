@@ -41,12 +41,11 @@ func TestEmailCodeRealRedisGeneration(t *testing.T) {
 	email := id + "@example.invalid"
 	ctx := context.Background()
 	t.Cleanup(func() {
-		if err := client.client.Del(ctx, prefix+email, generationCodeKey(prefix, email), usedCodeKey(prefix, email)).Err(); err != nil {
+		if err := client.client.Del(ctx, prefix+email, generationCodeKey(prefix, email), legacyUsedCodeKey(prefix, email)).Err(); err != nil {
 			t.Error(err)
 		}
 	})
 	oldGen := mustSetEmailCode(t, prefix, email, value)
-	oldReceipt := mustConsumeEmailCode(t, prefix, email, value)
 	gen := mustSetEmailCode(t, prefix, email, value)
 	if ok, err := IsEmailCodeCurrent(ctx, prefix, email, value, oldGen); err != nil || ok {
 		t.Fatalf("stale generation matched: %v %v", ok, err)
@@ -57,53 +56,73 @@ func TestEmailCodeRealRedisGeneration(t *testing.T) {
 	if ok, err := IsEmailCodeCurrent(ctx, prefix, email, value, gen); err != nil || !ok {
 		t.Fatalf("latest generation was erased: %v %v", ok, err)
 	}
-	if receipt := ConsumeEmailCode(prefix, email, "WRONG"); receipt != "" {
-		t.Fatal("wrong code was consumed")
-	}
-	results := make(chan string, 20)
+	assertConsume(t, prefix, email, "WRONG", false)
+	results := make(chan bool, 20)
 	var wg sync.WaitGroup
 	for i := 0; i < cap(results); i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); results <- ConsumeEmailCode(prefix, email, value) }()
+		go func() {
+			defer wg.Done()
+			ok, err := ConsumeEmailCode(prefix, email, value)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- ok
+		}()
 	}
 	wg.Wait()
 	close(results)
-	var receipt string
-	for result := range results {
-		if result != "" {
-			if receipt != "" {
-				t.Fatal("duplicate successful consumption")
-			}
-			receipt = result
+	count := 0
+	for ok := range results {
+		if ok {
+			count++
 		}
 	}
-	if receipt == "" {
-		t.Fatal("no successful concurrent consumption")
+	if count != 1 {
+		t.Fatalf("successful concurrent consumptions: %d", count)
 	}
-	if err := RestoreEmailCode(prefix, email, value, oldReceipt); err != nil {
+	keys := []string{prefix + email, generationCodeKey(prefix, email), legacyUsedCodeKey(prefix, email)}
+	if n, err := client.client.Exists(ctx, keys...).Result(); err != nil || n != 0 {
+		t.Fatalf("consumption left state: %v %v", n, err)
+	}
+	assertConsume(t, prefix, email, value, false)
+	// Simulate prior versions' state on real Redis: short-only code and legacy
+	// restore marker. Old active codes retain the exact key and expiry.
+	if err := client.client.Set(ctx, prefix+email, value, time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if received := ConsumeEmailCode(prefix, email, value); received != "" {
-		t.Fatal("stale receipt revived latest consumed code")
-	}
-	before, err := client.client.PTTL(ctx, usedCodeKey(prefix, email)).Result()
-	if err != nil || before <= 0 {
-		t.Fatalf("bad marker TTL: %v %v", before, err)
-	}
-	if err := RestoreEmailCode(prefix, email, value, receipt); err != nil {
+	assertConsume(t, prefix, email, value, true)
+	if err := client.client.Set(ctx, legacyUsedCodeKey(prefix, email), "old-receipt:"+value, time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
-	after, err := client.client.PTTL(ctx, prefix+email).Result()
-	if err != nil || after <= 0 || after > before+time.Millisecond {
-		t.Fatalf("restoration extended TTL: %v -> %v (%v)", before, after, err)
+	assertConsume(t, prefix, email, value, false)
+	mustSetEmailCode(t, prefix, email, value)
+	if n, err := client.client.Exists(ctx, legacyUsedCodeKey(prefix, email)).Result(); err != nil || n != 0 {
+		t.Fatalf("legacy marker survived: %v %v", n, err)
 	}
-	if ok, err := IsEmailCodeCurrent(ctx, prefix, email, value, gen); err != nil || !ok {
-		t.Fatalf("restoration lost generation: %v %v", ok, err)
+	// Previous release's consume script can still consume the new format after
+	// rollback, and a subsequent new release won't revive its marker.
+	if n, err := client.client.Eval(ctx, `
+if redis.call('get', KEYS[1]) == ARGV[1] then
+ local ttl = redis.call('pttl', KEYS[1])
+ if ttl <= 0 then return 0 end
+ redis.call('del', KEYS[1])
+ redis.call('psetex', KEYS[2], ttl, ARGV[2] .. ':' .. ARGV[1])
+ return 1
+end
+return 0`, []string{prefix + email, legacyUsedCodeKey(prefix, email)}, value, "legacy-receipt").Int(); err != nil || n != 1 {
+		t.Fatalf("legacy version could not consume new value: %v %v", n, err)
 	}
+	assertConsume(t, prefix, email, value, false)
+	gen = mustSetEmailCode(t, prefix, email, value)
 	if err := DelEmailCodeIfMatch(prefix, email, value, gen); err != nil {
 		t.Fatal(err)
 	}
-	if receipt := ConsumeEmailCode(prefix, email, value); receipt != "" {
-		t.Fatal("matching rollback left code active")
+	assertConsume(t, prefix, email, value, false)
+	mustSetEmailCode(t, prefix, email, value)
+	if err := client.client.PExpire(ctx, prefix+email, time.Millisecond).Err(); err != nil {
+		t.Fatal(err)
 	}
+	time.Sleep(20 * time.Millisecond)
+	assertConsume(t, prefix, email, value, false)
 }

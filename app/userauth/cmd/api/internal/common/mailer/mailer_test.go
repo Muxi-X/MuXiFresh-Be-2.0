@@ -391,7 +391,7 @@ func TestQueuedExpiredAndSupersededCodeSkipped(t *testing.T) {
 	if strings.Join(got, ",") != "blocking,latest,collision" {
 		t.Fatalf("unexpected SMTP calls: %v", got)
 	}
-	if code.ConsumeEmailCode("register", "superseded@example.com", "latest") == "" {
+	if ok, err := code.ConsumeEmailCode("register", "superseded@example.com", "latest"); err != nil || !ok {
 		t.Fatal("delivery consumed most recent code")
 	}
 }
